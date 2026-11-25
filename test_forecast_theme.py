@@ -46,7 +46,7 @@ def test_page_uses_the_shared_theme(name):
     assert html.index("</style>") < html.index("/forecast-static/theme.css"), \
         "theme.css must load after the page's own <style> so the shared chrome wins"
     assert "localStorage.getItem('chat-theme')" in html, "theme must be set before first paint"
-    assert 'id="theme-btn"' in html and 'class="topbar"' in html
+    assert 'data-settings' in html and 'class="topbar"' in html, "the settings menu (theme + language) is in the top bar"
     if name not in BOTH_SOURCES:
         assert 'id="db-chip"' in html, "every forecast page carries the Database control"
 

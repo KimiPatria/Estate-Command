@@ -1037,9 +1037,20 @@ def forecast_sources_list():
     """The sources the forecast pages can read, for their Database control.
     A source that is configured but not built yet is listed as unavailable
     with the reason, so the control can say why instead of hiding it."""
+    import access
     import forecast_sources as fs
     try:
-        return {"sources": fs.sources(), "default": fs.LIVE}
+        sources = fs.sources()
+        user = access.current()
+        if user is not None and not user.every_estate:
+            # A source with none of the account's estates can't be picked (B.4).
+            for s in sources:
+                if not any(user.allows(e) for e in fs.SOURCE_ESTATES.get(s.get("id"), [])):
+                    s["available"] = False
+                    s["reason"] = "None of your account's estates are on this database."
+        usable = [s["id"] for s in sources if s.get("available")]
+        return {"sources": sources,
+                "default": fs.LIVE if fs.LIVE in usable or not usable else usable[0]}
     except Exception as exc:
         log.exception("[forecast] sources failed")
         return JSONResponse(status_code=500, content={"detail": f"Source list failed: {exc}"})
@@ -1244,12 +1255,55 @@ def forecast_block_forecast(estate: str = Query(...)):
     }
 
 
+def scoped_payload(estate: str, horizon: int, source: str, refresh: bool = False) -> dict:
+    """page_payload for the signed-in account (buildplan_access_reports.md B.4).
+
+    An account limited to some estates never gets another estate's figures: a
+    named estate it can't see raises PermissionError; the group view, when the
+    account can't see every estate in it, is replaced by the account's first
+    estate with a forecast (scope.group_allowed = False tells the page); and
+    the estate tiles in the scope list keep only its estates."""
+    import access
+    import chat_forecast
+    import forecast_sources as fs
+    user = access.current()
+    if user is None or user.every_estate:
+        return page_payload(estate=estate, refresh=refresh, horizon=horizon, source=source)
+    group_ok = chat_forecast.group_allowed(source)
+    is_group = estate == fs.GROUP
+    if is_group and not group_ok:
+        servable = (live_servable() if source == fs.LIVE else list(fs.SOURCE_ESTATES[source]))
+        mine = [e for e in servable if user.allows(e)]
+        if not mine:
+            raise PermissionError("Your account has no estate with a forecast on this database.")
+        estate = mine[0]
+    elif not is_group and not user.allows(estate):
+        raise PermissionError(f"Your account doesn't include {estate.upper()}.")
+    data = dict(page_payload(estate=estate, refresh=refresh, horizon=horizon, source=source))
+    scope = dict(data.get("scope") or {})
+    scope["estates"] = [e for e in scope.get("estates") or [] if user.allows(e.get("id", ""))]
+    scope["group_allowed"] = group_ok
+    scope["served_estate"] = estate
+    data["scope"] = scope
+    return data
+
+
 @router.get("/data")
 def forecast_data(refresh: bool = False, horizon: int = Query(default=HORIZON_DEFAULT),
                    estate: str = Query(default="k3"), source: str = Query(default="live")):
     import forecast_sources as fs
     if source not in SOURCES:
         return JSONResponse(status_code=400, content={"detail": f"Unknown source '{source}'."})
+    try:
+        import access
+        if access.current() is not None and not access.current().every_estate:
+            data = scoped_payload(estate, horizon, source, refresh=refresh)
+            log.info("[forecast] served %s %s to a scoped account", source, data["scope"]["served_estate"])
+            return data
+    except PermissionError as exc:
+        return JSONResponse(status_code=403, content={"detail": str(exc)})
+    except fs.Unavailable as exc:
+        return JSONResponse(status_code=409, content={"detail": str(exc)})
     if source == fs.STAGING:
         # estate is ea/eb/ec, or "all" for the three summed
         try:

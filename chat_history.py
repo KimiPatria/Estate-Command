@@ -9,6 +9,7 @@ import json
 import logging
 import uuid
 
+import access
 from query_history import _connect
 
 log = logging.getLogger(__name__)
@@ -57,6 +58,10 @@ def init_chat_db() -> None:
         columns = {r["name"] for r in conn.execute("PRAGMA table_info(chat_sessions)")}
         if "pinned" not in columns:
             conn.execute("ALTER TABLE chat_sessions ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
+        # The account that started the chat (access.owner_id()). Chats from
+        # before accounts have none and are shown to admins only.
+        if "owner" not in columns:
+            conn.execute("ALTER TABLE chat_sessions ADD COLUMN owner TEXT")
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_turns_session ON chat_turns(session_id, id)"
         )
@@ -65,17 +70,30 @@ def init_chat_db() -> None:
 
 
 def ensure_session(session_id: str | None, first_question: str) -> str:
-    """Return a valid session id, creating the session row on first use."""
+    """Return a valid session id, creating the session row on first use (owned
+    by the signed-in account)."""
     sid = (session_id or "").strip() or str(uuid.uuid4())
     title = first_question.strip()[:_TITLE_LEN]
     with _connect() as conn:
         conn.execute(
-            "INSERT INTO chat_sessions (id, title) VALUES (?, ?) "
+            "INSERT INTO chat_sessions (id, title, owner) VALUES (?, ?, ?) "
             "ON CONFLICT(id) DO UPDATE SET updated_at = CURRENT_TIMESTAMP",
-            (sid, title or "New chat"),
+            (sid, title or "New chat", access.owner_id()),
         )
         conn.commit()
     return sid
+
+
+def session_visible(session_id: str) -> bool:
+    """May the signed-in account open this chat? Its own chats, and admins every
+    chat. An id nobody has used yet is free (the page makes ids up front)."""
+    with _connect() as conn:
+        row = conn.execute("SELECT owner FROM chat_sessions WHERE id = ?", (session_id,)).fetchone()
+    if row is None:
+        return True
+    if access.sees_everything():
+        return True
+    return row["owner"] is not None and row["owner"] == access.owner_id()
 
 
 def add_turn(
@@ -94,6 +112,12 @@ def add_turn(
     around the answer: estates in play, the question a reply resolved to, the
     offered buttons, the steps taken and the chart shown."""
     capped = rows[:MAX_STORED_ROWS] if rows else None
+    # The language this turn was answered in, so a later message with no language
+    # of its own ("EB?", "chart") keeps it (chat_language.decide).
+    import chat_language
+    lang = chat_language._current.get()
+    if lang and not (meta or {}).get("lang"):
+        meta = {**(meta or {}), "lang": lang}
     with _connect() as conn:
         cur = conn.execute(
             """
@@ -154,19 +178,30 @@ def get_turns(session_id: str, limit: int = 20) -> list[dict]:
 
 
 def list_sessions(limit: int = 200) -> list[dict]:
+    """The signed-in account's chats, newest first. An admin's list is their own
+    chats plus the ones from before accounts; other people's chats are not
+    listed (an admin can still open one by its address)."""
+    me = access.owner_id()
+    if me is None:
+        where, args = "", ()
+    elif access.sees_everything():
+        where, args = "WHERE s.owner = ? OR s.owner IS NULL", (me,)
+    else:
+        where, args = "WHERE s.owner = ?", (me,)
     with _connect() as conn:
         rows = conn.execute(
-            """
+            f"""
             SELECT s.id, s.title, s.created_at, s.updated_at, s.pinned,
                    COUNT(t.id) AS turn_count
             FROM chat_sessions s
             LEFT JOIN chat_turns t ON t.session_id = s.id
+            {where}
             GROUP BY s.id
             HAVING turn_count > 0
             ORDER BY s.pinned DESC, s.updated_at DESC
             LIMIT ?
             """,
-            (limit,),
+            (*args, limit),
         ).fetchall()
     return [dict(r) for r in rows]
 

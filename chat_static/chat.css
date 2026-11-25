@@ -369,6 +369,55 @@ pre.code {
 .follow.options .follow-btn { border-color: var(--accent); color: var(--accent); font-weight: 500; }
 .follow.options .follow-btn svg.ico { display: none; }
 
+/* ── saved reports (chat_reports.py) ───────────────────────────────── */
+.slot-report:empty { display: none; }
+.rpick { display: flex; flex-direction: column; gap: 6px; margin-top: 12px; }
+.rpick-item {
+  display: flex; align-items: flex-start; gap: 10px; text-align: left; width: 100%;
+  border: 1px solid var(--border); border-radius: 12px; padding: 9px 12px; background: var(--surface); color: var(--text);
+  transition: border-color .15s, background .15s; animation: rise .3s var(--ease) both;
+}
+.rpick-item:hover { background: var(--bg-soft); border-color: var(--border-2); }
+.rpick-item.on { border-color: var(--accent); }
+.rpick-item svg.ico { width: 16px; height: 16px; color: var(--accent); margin-top: 2px; flex-shrink: 0; }
+.rpick-text { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.rpick-name { font-size: 14px; font-weight: 600; }
+.rpick-desc { font-size: 13px; color: var(--muted); }
+.rpick-desc:empty { display: none; }
+.rcard {
+  margin-top: 12px; border: 1px solid var(--border); border-radius: 14px; background: var(--surface);
+  padding: 12px 14px; display: flex; flex-direction: column; gap: 9px; animation: rise .3s var(--ease) both;
+}
+.rcard-head { display: flex; align-items: center; gap: 8px; }
+.rcard-head svg.ico { width: 17px; height: 17px; color: var(--accent); }
+.rcard-name { font-size: 15px; font-weight: 600; }
+.rcard-desc { font-size: 13.5px; color: var(--text-2); margin-top: -4px; }
+.rcard-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.rcard-lbl { font-size: 12.5px; font-weight: 500; color: var(--muted); width: 58px; flex-shrink: 0; }
+.rcard-chips { display: flex; gap: 6px; flex-wrap: wrap; }
+.rchip {
+  font-size: 12.5px; padding: 4px 11px; border-radius: 99px; border: 1px solid var(--border-2);
+  background: none; color: var(--text-2); cursor: pointer; transition: background .15s, color .15s, border-color .15s;
+}
+.rchip:hover { border-color: var(--accent); }
+.rchip.on { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.rcard-dates { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.rdate {
+  height: 32px; border-radius: 9px; border: 1px solid var(--border-2); background: var(--bg); color: var(--text);
+  padding: 0 8px; font: inherit; font-size: 13px;
+}
+.rcard-to { font-size: 12.5px; color: var(--muted); }
+.rcard-foot { display: flex; align-items: center; gap: 10px; margin-top: 2px; }
+.rcard-note { font-size: 12px; color: var(--muted); margin-right: auto; }
+.rcard-run {
+  display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 14px; border-radius: 10px; border: none;
+  background: var(--accent); color: var(--on-accent); font-size: 13.5px; font-weight: 600; cursor: pointer;
+}
+.rcard-run:hover { filter: brightness(1.08); }
+.rcard-run svg.ico { width: 15px; height: 15px; }
+body.busy .rcard-run { opacity: .55; cursor: not-allowed; }
+@media (max-width: 560px) { .rcard-lbl { width: 100%; } }
+
 /* ── composer dock ──────────────────────────────────────────────────── */
 .dock { flex-shrink: 0; padding: 0 20px 10px; position: relative; }
 .dock > * { max-width: var(--col); margin-left: auto; margin-right: auto; }

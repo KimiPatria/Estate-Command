@@ -591,3 +591,48 @@
   expect_route: forecast
   query: "forecast vs actual last month"
   notes: "a forecast word wins over a past period"
+
+# ── saved reports in the chat (buildplan_access_reports.md Part C) ─────────
+# Need the seeded templates (python report_seed.py --publish). No model call
+# on the report route: the card comes from local matching.
+- id: tpl_001
+  database: live
+  category: report
+  expect_route: report
+  query: "laporan panen per divisi"
+  notes: "asks for a report in Indonesian: the Harvest by division card"
+
+- id: tpl_002
+  database: live
+  category: report
+  expect_route: report
+  query: "What reports are there?"
+  notes: "the list of saved reports"
+
+- id: tpl_003
+  database: live
+  category: report
+  expect_route: report
+  query: "harvest per division last month"
+  notes: "an example question asked as written: the card without asking for a report"
+
+- id: tpl_004
+  database: staging
+  category: report
+  expect_route: report
+  query: "tonase harian ke pabrik"
+  notes: "Indonesian example question of Tonnes delivered per day"
+
+- id: tpl_005
+  database: staging
+  category: report
+  expect_route: report
+  query: "show me the attendance report"
+  notes: "one report by name, not the list"
+
+- id: tpl_006
+  database: staging
+  category: report
+  expect_route: "!report"
+  query: "Give me a report of fertiliser usage per estate this year"
+  notes: "a report nobody saved: the normal pipeline (a query, or a question back), not the report list"

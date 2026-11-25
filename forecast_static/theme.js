@@ -81,17 +81,17 @@
   }
 
   /* ── theme switch ─────────────────────────────────────────────────── */
+  // The switch itself is in the settings menu (access-static/i18n.js), which
+  // fires app:theme; the charts on these pages repaint through onChange.
   const listeners = [];
-  function paintThemeBtn() {
-    const b = document.getElementById('theme-btn');
-    if (b) b.innerHTML = ico(root.dataset.theme === 'dark' ? 'sun' : 'moon');
-  }
-  function setTheme(t) {
-    root.dataset.theme = t;
-    store('chat-theme', t);
-    paintThemeBtn();
-    listeners.forEach(fn => { try { fn(t); } catch (e) { console.error('[theme]', e); } });
-  }
+  window.addEventListener('app:theme', e => {
+    const t = (e.detail && e.detail.theme) || root.dataset.theme;
+    listeners.forEach(fn => { try { fn(t); } catch (err) { console.error('[theme]', err); } });
+  });
+  // A page-language change redraws the charts too: their canvas text is translated as it is drawn.
+  window.addEventListener('app:lang', () => {
+    listeners.forEach(fn => { try { fn(root.dataset.theme); } catch (err) { console.error('[theme]', err); } });
+  });
 
   /* ── database picker ──────────────────────────────────────────────── */
   const DB_KEY = 'chat-db';              // shared with the chat page
@@ -172,9 +172,6 @@
 
   function boot() {
     document.querySelectorAll('[data-ico]').forEach(n => { n.innerHTML = ico(n.dataset.ico) + n.innerHTML; });
-    paintThemeBtn();
-    const b = document.getElementById('theme-btn');
-    if (b) b.addEventListener('click', () => setTheme(root.dataset.theme === 'dark' ? 'light' : 'dark'));
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
   else boot();

@@ -31,8 +31,11 @@ DASHBOARD = ROOT / "dashboard_static" / "index.html"
 
 @pytest.fixture(scope="module")
 def client():
+    import access_testing
     import dashboard_server
-    return TestClient(dashboard_server.app)
+    c = TestClient(dashboard_server.app)
+    access_testing.sign_in(c, "admin")       # every page needs an account (access.py)
+    return c
 
 
 def test_root_redirects_to_the_chat(client):

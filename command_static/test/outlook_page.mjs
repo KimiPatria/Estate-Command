@@ -16,6 +16,13 @@ const skip = (msg) => console.log(`skip ${msg}`);
 const browser = await chromium.launch({ channel: 'chrome' });
 const context = await browser.newContext({ viewport: { width: 1360, height: 1000 }, colorScheme: 'light' });
 const page = await context.newPage();
+
+// The theme switch lives in the settings menu (access-static/i18n.js): open it, pick the other theme, close it.
+async function toggleTheme() {
+  await page.locator('[data-settings]').click();
+  await page.locator('.set-pop .set-seg[data-group="theme"] button:not(.on)').click();
+  await page.keyboard.press('Escape');
+}
 const errors = [];
 page.on('pageerror', e => errors.push(e.message));
 page.on('console', m => {
@@ -144,12 +151,12 @@ if (other) {
 }
 
 // dark theme redraws the charts
-await page.locator('#theme-btn').click();
+await toggleTheme();
 check(await page.evaluate(() => getComputedStyle(document.body).backgroundColor) === 'rgb(22, 26, 25)', 'dark theme');
 check(await page.evaluate(() => Chart.getChart('trend-chart').data.datasets.find(d => d.label === 'Actual').borderColor) === '#62b5ab',
       'trend chart redrawn in the dark palette');
 await shot('dark');
-await page.locator('#theme-btn').click();
+await toggleTheme();
 
 // ── staging ─────────────────────────────────────────────────────────────
 const src = await page.evaluate(() => fetch('/forecast/sources').then(r => r.json()));

@@ -90,6 +90,7 @@ const state = {
   editing: false,
   lastUser: null,       // text of the newest user message
   lastSaved: false,     // is the newest exchange stored on the server?
+  lastAction: null,     // the button behind the newest message (a saved report's Run), for Try again
   database: store('chat-db') || 'live',
   model: store('chat-model-v2') || '',      // '' = automatic
   source: store('chat-source') || 'sql',
@@ -202,7 +203,7 @@ function showWelcome() {
 /* ── messages ─────────────────────────────────────────────────────── */
 function addUser(text) {
   const m = el('div', 'msg user');
-  m.innerHTML = `<div class="user-pill"></div>
+  m.innerHTML = `<div class="user-pill" translate="no"></div>
     <div class="msg-tools">
       <button class="tool" data-act="copy" title="Copy" aria-label="Copy message">${ico('copy')}</button>
       <button class="tool only-last" data-act="edit" title="Edit" aria-label="Edit message">${ico('pencil')}</button>
@@ -223,14 +224,15 @@ function newView() {
       </button>
       <ol class="steps-list"></ol>
     </div>
-    <div class="answer" aria-live="off"></div>
+    <div class="answer" aria-live="off" translate="no"></div>
+    <div class="slot-report"></div>
     <div class="slot-result"></div>
     <div class="slot-facts"></div>
     <div class="msg-tools" hidden></div>
-    <div class="slot-follow"></div>`;
+    <div class="slot-follow" translate="no"></div>`;
   const v = {
     el: node, steps: new Map(), text: '', shown: 0, raf: 0,
-    data: { columns: [], rows: [], row_count: 0, chart: null, sql: null, citations: [] },
+    data: { columns: [], rows: [], row_count: 0, chart: null, sql: null, citations: [], report: null },
     final: null, finished: false, tab: undefined, tabChosen: false, chartType: null, chartObj: null, sort: null,
   };
   v.done = new Promise(res => { v.resolve = res; });
@@ -341,7 +343,8 @@ function renderResult(v) {
   if (d.sql) tabs.push(['sql', 'Query', 'code']);
   if (d.citations && d.citations.length) tabs.push(['cite', `Sources (${d.citations.length})`, 'book']);
   if (!v.tabChosen) {
-    v.tab = d.chart ? 'chart' : (hasRows && (d.rows.length > 1 || d.columns.length > 3)) ? 'table'
+    const preferTable = v.final && v.final.route === 'report' && hasRows;
+    v.tab = preferTable ? 'table' : d.chart ? 'chart' : (hasRows && (d.rows.length > 1 || d.columns.length > 3)) ? 'table'
       : (d.citations && d.citations.length && !hasRows) ? null : null;
   }
   if (v.tab && !tabs.some(t => t[0] === v.tab)) v.tab = null;
@@ -386,7 +389,7 @@ function renderResult(v) {
   const pane = $('.pane', card);
   if (v.tab === 'chart') {
     const tall = v.chartType === 'hbar' ? Math.max(220, d.chart.labels.length * 30 + 50) : null;
-    pane.innerHTML = `${d.chart.title ? `<div class="chart-title">${esc(d.chart.title)}</div>` : ''}
+    pane.innerHTML = `${d.chart.title ? `<div class="chart-title" translate="no">${esc(d.chart.title)}</div>` : ''}
       <div class="chart-box"${tall ? ` style="height:${tall}px"` : ''}><canvas role="img" aria-label="${esc(d.chart.title || 'Chart of the result')}"></canvas></div>
       ${d.chart.truncated ? '<div class="chart-note">Showing the first part of the result. The table has every row.</div>' : ''}`;
     drawChart(v, $('canvas', pane));
@@ -395,7 +398,7 @@ function renderResult(v) {
   } else if (v.tab === 'sql') {
     pane.innerHTML = `<pre class="code">${esc(d.sql)}</pre>`;
   } else if (v.tab === 'cite') {
-    pane.innerHTML = d.citations.map(c => `<div class="cite">${esc(c.text || '')}</div>`).join('');
+    pane.innerHTML = d.citations.map(c => `<div class="cite" translate="no">${esc(c.text || '')}</div>`).join('');
   }
 }
 
@@ -429,7 +432,7 @@ function buildTable(v) {
     });
   }
   const wrap = el('div');
-  wrap.innerHTML = `<div class="tbl-wrap"><table class="tbl">
+  wrap.innerHTML = `<div class="tbl-wrap" translate="no"><table class="tbl">
     <thead><tr>${columns.map(c => `<th class="${nums[c] ? 'num' : ''}" aria-sort="${v.sort && v.sort.col === c ? (v.sort.dir > 0 ? 'ascending' : 'descending') : 'none'}">
       <button type="button" data-col="${esc(c)}"><span>${esc(c.replace(/_/g, ' '))}</span><span class="dir">${v.sort && v.sort.col === c ? (v.sort.dir > 0 ? '▲' : '▼') : ''}</span></button></th>`).join('')}</tr></thead>
     <tbody>${view.map(r => `<tr>${columns.map(c => `<td class="${nums[c] ? 'num' : ''}">${esc(cell(r[c], c, nums[c]))}</td>`).join('')}</tr>`).join('')}</tbody>
@@ -579,6 +582,99 @@ function drawChart(v, canvas) {
   });
 }
 
+/* ── saved reports (chat_reports.py) ──────────────────────────────── */
+const PERIOD_KEYS = ['latest_month', 'last_3_months', 'ytd'];
+function fmtDay(iso) {
+  return new Date(iso + 'T00:00:00').toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+}
+function periodText(from, to) {
+  const a = new Date(from + 'T00:00:00'), b = new Date(to + 'T00:00:00');
+  const end = new Date(b.getFullYear(), b.getMonth() + 1, 0);
+  if (a.getDate() === 1 && b.getDate() === end.getDate() && a.getMonth() === b.getMonth() && a.getFullYear() === b.getFullYear())
+    return a.toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+  return `${fmtDay(from)} – ${fmtDay(to)}`;
+}
+function renderReport(v) {
+  const slot = $('.slot-report', v.el);
+  const r = v.data.report;
+  slot.innerHTML = '';
+  if (!r || r.mode === 'result' || (v.final && v.final.error_type) || !r.templates || !r.templates.length) return;
+  if (r.mode === 'card') { slot.appendChild(reportCard(r, r.templates[0], r.preset)); return; }
+  const list = el('div', 'rpick');
+  r.templates.forEach((t, i) => {
+    const b = el('button', 'rpick-item', `${ico('report')}<span class="rpick-text" translate="no"><span class="rpick-name"></span><span class="rpick-desc"></span></span>`);
+    b.type = 'button';
+    b.style.animationDelay = `${i * 40}ms`;
+    $('.rpick-name', b).textContent = t.name;
+    $('.rpick-desc', b).textContent = t.description || '';
+    b.addEventListener('click', () => {
+      $$('.rpick-item', list).forEach(x => x.classList.toggle('on', x === b));
+      const old = $('.rcard', slot); if (old) old.remove();
+      slot.appendChild(reportCard(r, t, null));
+      stick();
+    });
+    list.appendChild(b);
+  });
+  slot.appendChild(list);
+}
+function reportCard(r, t, preset) {
+  const periods = (r.periods && r.periods.periods) || {};
+  const estates = r.estates || [];
+  const all = estates.map(e => e.code);
+  const pick = { key: null, from: null, to: null, estates: all.slice() };
+  if (preset && preset.date_from) {
+    pick.from = preset.date_from; pick.to = preset.date_to;
+    pick.key = PERIOD_KEYS.find(k => periods[k] && periods[k].from === pick.from && periods[k].to === pick.to) || null;
+  } else {
+    pick.key = periods[t.default_period] ? t.default_period : 'latest_month';
+    if (periods[pick.key]) { pick.from = periods[pick.key].from; pick.to = periods[pick.key].to; }
+  }
+  if (preset && preset.estates) {
+    const named = all.filter(c => preset.estates.includes(c));
+    if (named.length) pick.estates = named;
+  }
+  const card = el('div', 'rcard');
+  card.innerHTML = `
+    <div class="rcard-head">${ico('report')}<span class="rcard-name" translate="no"></span></div>
+    <div class="rcard-desc" translate="no"></div>
+    ${t.has_period ? `<div class="rcard-row"><span class="rcard-lbl">Period</span><div class="rcard-chips">${PERIOD_KEYS.filter(k => periods[k]).map(k =>
+      `<button type="button" class="rchip" data-k="${k}">${esc(periods[k].label)}</button>`).join('')}</div></div>
+      <div class="rcard-row"><span class="rcard-lbl"></span><span class="rcard-dates"><input type="date" class="rdate" data-d="from" aria-label="From">
+      <span class="rcard-to">to</span><input type="date" class="rdate" data-d="to" aria-label="To"></span></div>` : ''}
+    ${estates.length > 1 ? `<div class="rcard-row"><span class="rcard-lbl">Estates</span><div class="rcard-chips">${estates.map(e =>
+      `<button type="button" class="rchip" data-c="${esc(e.code)}" title="${esc(e.label)}">${esc(e.code)}</button>`).join('')}</div></div>` : ''}
+    <div class="rcard-foot"><span class="rcard-note">${r.periods ? 'Data to ' + esc(fmtDay(r.periods.latest_data)) : ''}</span>
+      <button type="button" class="rcard-run">${ico('arrow-right')}<span>Run report</span></button></div>`;
+  $('.rcard-name', card).textContent = t.name;
+  const desc = $('.rcard-desc', card);
+  if (t.description) desc.textContent = t.description; else desc.remove();
+  const paintCard = () => {
+    $$('.rchip[data-k]', card).forEach(b => b.classList.toggle('on', b.dataset.k === pick.key));
+    $$('.rchip[data-c]', card).forEach(b => b.classList.toggle('on', pick.estates.includes(b.dataset.c)));
+    const f = $('.rdate[data-d=from]', card), to = $('.rdate[data-d=to]', card);
+    if (f) { f.value = pick.from || ''; to.value = pick.to || ''; }
+  };
+  $$('.rchip[data-k]', card).forEach(b => b.addEventListener('click', () => {
+    pick.key = b.dataset.k; pick.from = periods[pick.key].from; pick.to = periods[pick.key].to; paintCard();
+  }));
+  $$('.rdate', card).forEach(i => i.addEventListener('change', () => { pick[i.dataset.d] = i.value; pick.key = null; paintCard(); }));
+  $$('.rchip[data-c]', card).forEach(b => b.addEventListener('click', () => {
+    const c = b.dataset.c;
+    pick.estates = pick.estates.includes(c) ? pick.estates.filter(x => x !== c) : all.filter(x => x === c || pick.estates.includes(x));
+    paintCard();
+  }));
+  $('.rcard-run', card).addEventListener('click', () => {
+    if (t.has_period && (!pick.from || !pick.to || pick.from > pick.to)) { toast('Pick a period that ends after it starts'); return; }
+    if (estates.length > 1 && !pick.estates.length) { toast('Pick at least one estate'); return; }
+    const some = pick.estates.length < all.length;
+    const label = `Run “${t.name}”` + (t.has_period ? ` · ${periodText(pick.from, pick.to)}` : '') + (some ? ` · ${pick.estates.join(', ')}` : '');
+    send(label, { action: { type: 'run_template', template_id: t.id, date_from: t.has_period ? pick.from : null,
+                            date_to: t.has_period ? pick.to : null, estates: some ? pick.estates : null } });
+  });
+  paintCard();
+  return card;
+}
+
 /* ── finishing an answer ──────────────────────────────────────────── */
 function finish(v) {
   if (v.finished) return;
@@ -594,13 +690,14 @@ function finish(v) {
   }
   closeSteps(v, stepsSummary(f));
   renderResult(v);
+  renderReport(v);
 
   const facts = [];
   if ((f.route === 'sql' || f.route === 'overview') && !f.error_type && f.tables_used && f.tables_used.length) {
     // The tables the query actually reads, not every table that was considered.
     const inSql = f.tables_used.filter(t => new RegExp('\\b' + t.replace(/\W/g, '') + '\\b', 'i').test(f.sql || ''));
     const used = inSql.length ? inSql : f.tables_used;
-    facts.push('<span>From</span>' + used.map(t => `<span class="fact">${esc(t)}</span>`).join(''));
+    facts.push('<span>From</span>' + used.map(t => `<span class="fact" translate="no">${esc(t)}</span>`).join(''));
   }
   if (f.estates_carried && f.estates_carried.length) facts.push(`<span class="fact plain">Still on ${esc(f.estates_carried.join(', '))}</span>`);
   if (f.estates_failed && f.estates_failed.length) facts.push(`<span class="fact plain">No data from ${esc(f.estates_failed.join(', '))}</span>`);
@@ -614,15 +711,16 @@ function finish(v) {
     ${f.turn_id ? `<button class="tool${f.feedback === 'up' ? ' on' : ''}" data-act="up" title="Good answer" aria-label="Good answer" aria-pressed="${f.feedback === 'up'}">${ico('up')}</button>
     <button class="tool${f.feedback === 'down' ? ' on' : ''}" data-act="down" title="Bad answer" aria-label="Bad answer" aria-pressed="${f.feedback === 'down'}">${ico('down')}</button>` : ''}
     <button class="tool only-last" data-act="regen" title="Try again" aria-label="Regenerate answer">${ico('refresh')}</button>
-    ${model ? `<span class="msg-meta">${esc(model)}</span>` : ''}`;
+    ${model ? `<span class="msg-meta" translate="no">${esc(model)}</span>` : ''}`;
   $('[data-act=copy]', tools).addEventListener('click', e => { copyText(v.text); flashCheck(e.currentTarget, 'copy'); });
-  $('[data-act=regen]', tools).addEventListener('click', () => state.lastUser && send(state.lastUser, { replace: true }));
+  $('[data-act=regen]', tools).addEventListener('click', () => state.lastUser && send(state.lastUser, { replace: true, action: state.lastAction }));
   ['up', 'down'].forEach(kind => {
     const b = $(`[data-act=${kind}]`, tools);
     if (b) b.addEventListener('click', () => rate(v, kind));
   });
 
-  setFollowUps(v, f.route === 'clarify' ? f.options : f.suggestions, f.route === 'clarify');
+  const asks = f.route === 'clarify' || f.route === 'report_offer';
+  setFollowUps(v, asks ? f.options : f.suggestions, asks);
   announce('Answer ready');
   stick();
   v.resolve();
@@ -667,7 +765,7 @@ function showProblem(v, message, canRetry) {
     canRetry ? '<button type="button" class="link-btn">Try again</button>' : ''}</div>`);
   $('.answer', v.el).appendChild(box);
   const b = $('.link-btn', box);
-  if (b) b.addEventListener('click', () => state.lastUser && send(state.lastUser, { replace: true }));
+  if (b) b.addEventListener('click', () => state.lastUser && send(state.lastUser, { replace: true, action: state.lastAction }));
   v.resolve();
 }
 function showStopped(v) {
@@ -681,7 +779,7 @@ function showStopped(v) {
   const tools = $('.msg-tools', v.el);
   tools.hidden = false;
   tools.innerHTML = `<button class="tool only-last" data-act="regen" title="Try again" aria-label="Try again">${ico('refresh')}</button>`;
-  $('[data-act=regen]', tools).addEventListener('click', () => state.lastUser && send(state.lastUser, { replace: true }));
+  $('[data-act=regen]', tools).addEventListener('click', () => state.lastUser && send(state.lastUser, { replace: true, action: state.lastAction }));
   v.resolve();
 }
 
@@ -726,6 +824,7 @@ async function send(text, opts = {}) {
   thread.appendChild(v.el);
   state.view = v;
   state.lastUser = text;
+  state.lastAction = opts.action || null;
   state.lastSaved = false;
   input.value = ''; grow();
   setBusy(true);
@@ -741,6 +840,10 @@ async function send(text, opts = {}) {
       body: JSON.stringify({
         message: text, session_id: state.sessionId, source: state.source,
         model: state.model || null, database: state.database, replace_last: replace && wasSaved,
+        action: opts.action || null,
+        // Only a tie-breaker: a first message with no language of its own ("EB?")
+        // is answered in the page language. Otherwise the question decides.
+        page_lang: window.I18N ? I18N.lang : 'en',
       }),
     });
     if (!res.ok || !res.body) {
@@ -814,6 +917,7 @@ function applyFinal(v, f) {
     chart: f.error_type ? null : (f.chart || v.data.chart),
     sql: f.sql || null,
     citations: f.citations || [],
+    report: f.report || null,
   });
   if (f.error_type) { v.data.columns = []; v.data.rows = []; }
   (f.steps || []).forEach(s => setStep(v, s));
@@ -844,8 +948,10 @@ function cancelEdit(keepText) {
 
 /* ── sessions ─────────────────────────────────────────────────────── */
 function setTitle(t) {
-  $('#chat-title').textContent = t;
-  document.title = t && t !== 'New chat' ? `${t} · EPMS AI` : 'EPMS AI Chat';
+  // A chat's own title is never translated; "New chat" is page text.
+  const fresh = !t || t === 'New chat';
+  $('#chat-title').textContent = fresh ? (window.I18N ? I18N.t('New chat') : 'New chat') : t;
+  document.title = fresh ? 'EPMS AI Chat' : `${t} · EPMS AI`;
 }
 function setUrl(sid) {
   const url = new URL(location.href);
@@ -890,7 +996,7 @@ function renderSessions() {
     const g = groupOf(s);
     if (g !== group) { html += `<div class="sb-group">${g}</div>`; group = g; }
     html += `<div class="sb-item${s.id === state.sessionId ? ' active' : ''}" data-id="${esc(s.id)}">
-      <button type="button" class="sb-link" title="${esc(s.title)}">${esc(s.title)}</button>
+      <button type="button" class="sb-link" translate="no" title="${esc(s.title)}">${esc(s.title)}</button>
       ${s.pinned ? `<span class="sb-pin">${ico('pin')}</span>` : ''}
       <button type="button" class="sb-more" aria-label="Chat options" aria-haspopup="menu">${ico('more')}</button>
     </div>`;
@@ -913,6 +1019,7 @@ function storedTurn(t) {
     tables_used: m.tables || [], estates_carried: m.carried || [], database: m.database,
     provider_label: m.model, elapsed_ms: m.elapsed_ms || 0, turn_id: t.id, feedback: t.feedback,
     options: m.options || [], suggestions: m.suggestions || [], citations: [], parts: m.parts || [],
+    report: m.report || null,
   };
 }
 async function openSession(sid, quiet) {
@@ -938,6 +1045,7 @@ async function openSession(sid, quiet) {
     }
     const last = turns[turns.length - 1];
     state.lastUser = last.question;
+    state.lastAction = null;
     state.lastSaved = true;
     const lastDb = (last.meta || {}).database;
     if (lastDb && state.dbs.some(d => d.key === lastDb && d.available) && lastDb !== state.database) {
@@ -1103,12 +1211,15 @@ async function loadSettings() {
 }
 
 /* ── theme + sidebar ──────────────────────────────────────────────── */
-function paintThemeBtn() { $('#theme-btn').innerHTML = ico(root.dataset.theme === 'dark' ? 'sun' : 'moon'); }
-$('#theme-btn').addEventListener('click', () => {
-  root.dataset.theme = root.dataset.theme === 'dark' ? 'light' : 'dark';
-  store('chat-theme', root.dataset.theme);
-  paintThemeBtn();
+// The switch lives in the settings menu (access-static/i18n.js).
+window.addEventListener('app:theme', () => {
   state.views.forEach(v => { if (v.chartObj) renderResult(v); });     // charts read their colours from the theme
+});
+// Page language changed: redraw what is built from code (chart legends, the greeting).
+window.addEventListener('app:lang', () => {
+  state.views.forEach(v => { if (v.chartObj) renderResult(v); });
+  renderSessions();
+  if ($('#welcome')) showWelcome();
 });
 function closeDrawer() { root.classList.remove('sb-mobile-open'); }
 function toggleSidebar() {
@@ -1164,7 +1275,6 @@ window.addEventListener('resize', () => stick());
 /* ── boot ─────────────────────────────────────────────────────────── */
 (async function boot() {
   $$('[data-ico]').forEach(n => { n.innerHTML = ico(n.dataset.ico) + n.innerHTML; });
-  paintThemeBtn();
   setBusy(false);
   showWelcome();
   const params = new URLSearchParams(location.search);

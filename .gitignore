@@ -73,3 +73,9 @@ command_static/dist/
 # Estate Command estate snapshots (gis/build_estate_data.py): real block
 # polygons and harvest records out of the EPMS databases.
 gis/data/estates/
+
+# Accounts, sessions and the access log (access.py); report templates (reports.py)
+access.db
+access.db-wal
+access.db-shm
+reports.db

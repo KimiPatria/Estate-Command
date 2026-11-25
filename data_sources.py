@@ -95,6 +95,8 @@ class DataSource:
     # rows, question, sql) returns a message for the SQL writer, or None.
     check_result: Optional[Callable[[list, list, str, str], Optional[str]]] = None
     starters: list[str] = field(default_factory=list)
+    # The same starters in Indonesian, offered when the chat replies in Indonesian (chat_language).
+    starters_id: list[str] = field(default_factory=list)
     entities: dict[str, dict] = field(default_factory=dict)  # staging: estate code -> {werks,label,aliases}
     # What a broad question ("how is Estate C performing?") is answered with:
     # the planner picks 2 to 4 of these (chat_overview.py).
@@ -467,6 +469,12 @@ def _build() -> dict[str, DataSource]:
             "Which blocks had the most ripe bunches this year?",
             "Harvest ripeness rate by division",
         ],
+        starters_id=[
+            "Total panen 30 hari terakhir",
+            "Berapa karyawan aktif per kebun?",
+            "Blok mana yang paling banyak janjang matang tahun ini?",
+            "Tingkat kematangan panen per divisi",
+        ],
     )
     staging_engine = getattr(config, "staging_engine", None)
     staging = DataSource(
@@ -497,6 +505,12 @@ def _build() -> dict[str, DataSource]:
             "Monthly tonnes delivered to the mill per estate this year",
             "Daily harvest in Estate C over the last 30 days",
             "Who was absent (mangkir) per estate last week?",
+        ],
+        starters_id=[
+            "Janjang matang yang dipanen per kebun bulan lalu",
+            "Tonase bulanan yang dikirim ke pabrik per kebun tahun ini",
+            "Panen harian di Estate C selama 30 hari terakhir",
+            "Siapa yang mangkir per kebun minggu lalu?",
         ],
         entities={
             code: {"werks": w, "label": label, "prfnr": prfnr, "pattern": _compile(aliases)}

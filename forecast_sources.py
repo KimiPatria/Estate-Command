@@ -117,7 +117,7 @@ def _lab():
 def _signature(reg, sel_mod, source: str) -> tuple:
     """Changes whenever a source's series, the artifacts or its selection are rebuilt."""
     paths = [Path(sel_mod.selection_path(reg, source)), Path(reg.ARTIFACT_DIR) / "manifest.json",
-             Path(overrides.path())]
+             Path(reg.ARTIFACT_DIR) / "autogluon_manifest.json", Path(overrides.path())]
     for rid in SOURCE_ESTATES[source].values():
         spec = reg.ESTATES[rid]
         if spec["blocks"] in reg.bw.SOURCES:

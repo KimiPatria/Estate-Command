@@ -74,10 +74,6 @@ _ASKS_SURE = re.compile(r"\b(?:how\s+(?:sure|confident|certain|reliable)|range|b
                         re.IGNORECASE)
 _ASKS_ACCURACY = re.compile(r"\b(?:accura\w+|track\s+record|right|akurat)\b", re.IGNORECASE)
 _ASKS_LAST_YEAR = re.compile(r"\b(?:last\s+year|year\s+before|a\s+year\s+ago|tahun\s+lalu|yoy)\b", re.IGNORECASE)
-_INDONESIAN = re.compile(
-    r"\b(?:apa|apakah|berapa|bagaimana|mengapa|kenapa|bulan|tahun|untuk|dengan|dari|dan|kebun|depan"
-    r"|ramalan|perkiraan|proyeksi|prediksi|produksi|panen|tandan|seberapa|yakin|tampilkan|bandingkan)\b",
-    re.IGNORECASE)
 
 
 def wants_forecast(message: str) -> bool:
@@ -156,29 +152,51 @@ def _roster(source: str) -> list[str]:
     return ids
 
 
+def group_allowed(source: str) -> bool:
+    """May the signed-in account see the group view? Staging's group is the sum
+    of every estate; the live group view serves K3."""
+    import access
+    user = access.current()
+    if user is None or user.every_estate:
+        return True
+    if source == LIVE:
+        return user.allows("k3")
+    return all(user.allows(e) for e in _roster(STAGING))
+
+
 def scope(message: str, history: list[dict], source: str) -> dict:
     """Which estates to read: named in the message, kept from the last forecast
     turn, or the page's default (the staging group; K3 on live, which is what
-    the live group view shows)."""
-    roster = _roster(source)
+    the live group view shows). Only estates the account may see."""
+    import access
+    full = _roster(source)
+    roster = [e for e in full if access.allows(e)]
+    group = [GROUP] if group_allowed(source) else []
     named = mentioned_estates(message)
     out = {"source": source, "estates": [], "named": [], "every": False, "default": False,
-           "elsewhere": [e for e in named if e not in roster]}
+           "elsewhere": [e for e in named if e not in full],
+           "denied": [e for e in named if e in full and e not in roster]}
     in_roster = [e for e in named if e in roster]
     last = history[-1] if history else None
     kept = (last or {}).get("meta", {}).get("forecast") or {}
+    kept_ok = [e for e in kept.get("estates") or [] if e in roster or (e == GROUP and group)]
     if _EVERY.search(message or "") and not in_roster:
         out["every"] = True
-        out["estates"] = roster if source == LIVE else [GROUP, *roster]
+        out["estates"] = roster if source == LIVE else [*group, *roster]
     elif in_roster:
         out["named"] = in_roster
         out["estates"] = in_roster
-    elif last and last.get("route") == ROUTE and kept.get("estates") and kept.get("source") == source:
-        out["estates"] = list(kept["estates"])
+    elif out["denied"]:
+        out["estates"] = []
+    elif last and last.get("route") == ROUTE and kept_ok and kept.get("source") == source:
+        out["estates"] = kept_ok
         out["every"] = bool(kept.get("every"))
     else:
         out["default"] = True
-        out["estates"] = [GROUP] if source == STAGING else ["k3"]
+        if source == STAGING:
+            out["estates"] = group or roster
+        else:
+            out["estates"] = ["k3"] if "k3" in roster else roster[:1]
     return out
 
 
@@ -248,7 +266,7 @@ def _steps_to(anchor: str, month: tuple[int, Optional[int]]) -> int:
 
 def _read(estate: str, horizon: int, source: str) -> dict:
     import forecast_router as fr
-    return fr.page_payload(estate, horizon=horizon, source=source)
+    return fr.scoped_payload(estate, horizon, source)
 
 
 def _label(estate: str, source: str) -> str:
@@ -419,6 +437,8 @@ def facts(entries: list[dict], req: dict, sc: dict, db_label: str) -> dict:
     for eid in sc.get("elsewhere") or []:
         other = "Live estates" if source == STAGING else "EPMS staging"
         lines.append(f"- {eid.upper()}: not in this database's forecast; it is on the {other} database.")
+    for eid in sc.get("denied") or []:
+        notes.append(f"{eid.upper()} is not part of this account's estates, so its forecast is not shown.")
     if notes:
         lines.append("")
         lines.append("NOTES")
@@ -473,7 +493,9 @@ _SUGGEST_ID = ["Seberapa yakin perkiraan ini?", "Bandingkan dengan tahun lalu", 
 
 
 def language(message: str) -> str:
-    return "Indonesian" if _INDONESIAN.search(message or "") else "English"
+    """'Indonesian' | 'English': the reply language decided for this message (chat_language)."""
+    import chat_language
+    return chat_language.name(message)
 
 
 def suggestions(message: str, sc: dict, req: dict) -> list[str]:

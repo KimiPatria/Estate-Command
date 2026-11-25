@@ -4,6 +4,14 @@ Status: built 2026-11-12. Phases 0-7 are built and tested; 5.3 (SageMaker run) w
 
 ## Build log
 
+**Hybrid and AutoGluon challengers, built 2026-11-18 (Lab challengers only, nothing served).**
+- Results and caveats: `forecast/experiments/hybrids_2026-11-18/README.md`. In short: every combination ranks above every single model. No AutoGluon model beats Chronos-2 alone. LightGBM helps as a member. The rolling stack is the best arm on K3, and fixed equal weights win on the short estates.
+- Derived models gained `"combine": "stack"`: leak-free inverse-error weights re-learned at each origin from the rows resolved by then, steps 1-3 and 4-12 separately, shrunk toward equal (`STACK_SHRINK_K = 12`). `"pool": True` learns them across the pooling group by percentage error (`registry.stack_weights`). The forward forecast uses the weights at its anchor; its notes list them.
+- Ten arms added to `registry.MODELS`: 3 fixed combinations, 3 stacks and 4 AutoGluon arms (source `autogluon`, built by `forecast/lab/build_autogluon.py` in the Chronos env, pooled within source and region). AutoGluon's own `WeightedEnsemble` was not used, because it learns weights on one 12-month holdout the short estates cannot spare. They reuse existing hues with new dashes, because `FREE_COLOURS` is empty.
+- No rule lists them. The rule in force and its reported challengers are unchanged. `refresh.py --autogluon` rebuilds the AutoGluon arms (about 3 min); without it they go stale after the next data refresh. A failure there is a run.json warning, not a failed refresh.
+- Shadow log: all ten logged on 2026-11-18 (60 issues). Model health's step-1 scoreboard rows for the existing models are unchanged on every scope.
+- Tests: `test_forecast_hybrids.py` (6, in CI) covers leak-freedom, shrinkage, buckets, pooling and never-served. The full forecast suite: 161 pass. `test_forecast_bands.py::test_staging_ec_band_is_measured_on_the_current_regime` also fails on the committed code, so that failure predates this change.
+
 **Serve a candidate on demand from Model health, built 2026-11-13.**
 - On the candidate scoreboard, a candidate row (click it or press Serve) serves that model on the scope in view: one estate, the staging group (all three estates), or K3 on the live group view. After the server accepts it, the browser opens `/forecast?db=<source>&estate=<id>`. "Back to rule pick" undoes it, and so does picking the rule's own model.
 - A pick is a manual override (`forecast/overrides.py`). It is stored in `forecast/runs/serving_overrides.json`, outside any run folder, so a refresh keeps it. Every set and clear is appended to `serving_overrides_log.jsonl`. A pick beats both the rule and K3's manual promotion. The selection files and `RULE_ID` are not touched.

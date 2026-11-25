@@ -13,7 +13,7 @@ Rules:
 - "y" is a list of 1 to 3 "number" columns. Put several in y only if they share a unit and a similar size (e.g. ripe and unripe bunches). Never mix different units such as bunches and hectares. Never use an id, code or year as y.
 - "series" is an optional "category" column that splits the measure into coloured groups (e.g. one line per estate). Use it only when it has between 2 and 8 distinct values and each x value appears once per group. With "series", y must hold exactly one column.
 - Use only column names from COLUMNS, spelled exactly.
-- "title": a short plain title in the language of the question, no numbers, no column names with underscores.
+- "title": a short plain title in TITLE LANGUAGE, no numbers, no column names with underscores.
 
 Reply with JSON only.
 For a chart: {"chart": "line", "x": "...", "y": ["..."], "series": null, "title": "..."}

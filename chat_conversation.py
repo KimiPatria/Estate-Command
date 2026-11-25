@@ -9,6 +9,7 @@ a question or a button cannot carry a figure nobody retrieved.
 import logging
 import re
 
+import chat_language
 import data_sources
 import llm_client
 from config import ESTATES, ESTATE_ORDER
@@ -142,13 +143,6 @@ def is_overview(message: str) -> bool:
         and not _RANKS_UNITS.search(text) and not _POINTER.search(text)
 
 
-# Told to the gate outright: asked to match the message's language, Nova Pro
-# answered English questions in Indonesian.
-_INDONESIAN = re.compile(
-    r"\b(?:apa|apakah|siapa|mana|yang|berapa|bagaimana|mengapa|kenapa|itu|ini|tersebut"
-    r"|kinerja|terbaik|terburuk|bulan|tahun|dengan|dari|dan|untuk|pemanen|panen"
-    r"|tandan|tampilkan|bandingkan|kebun|divisi|paling)\b",
-    re.IGNORECASE)
 _OPTION_INSTRUCTION = re.compile(r"^(?:please|silakan|tolong|mohon)\b", re.IGNORECASE)
 _LISTED_OPTIONS = re.compile(r"\s*\b(?:options? include|pilihan\w*)\b.*$",
                              re.IGNORECASE | re.DOTALL)
@@ -254,8 +248,9 @@ def clarify_gate(message: str, turns: list[dict]) -> dict | None:
         f"Q: {t['question'][:200]}\nA: {t['answer'][:240]}" for t in turns[-3:]
     ) or "(nothing yet: this is the first message)"
     src = data_sources.active()
-    estates = ", ".join(src.entity_labels())
-    language = "Indonesian" if _INDONESIAN.search(message) else "English"
+    import sql_scope
+    estates = ", ".join(sql_scope.allowed_labels(src))
+    language = chat_language.name(message)
     decided = llm_client.chat_json(
         [{"role": "system", "content": load_prompt("chat_clarify_system")},
          {"role": "user", "content": (f"ESTATES: {estates}\n\nCHAT SO FAR:\n{chat}\n\n"
@@ -325,6 +320,49 @@ _NAMES_PERIOD = re.compile(
     r"|hari\w*|minggu\w*|bulan\w*|tahun\w*|kuartal|kemarin|semester|terbaru|terakhir|sekarang|periode)\b"
     r"|\d{1,2}[/-]\d{1,2}",
     re.IGNORECASE)
+
+
+# Indonesian period words the SQL writer misread ("bulan Oktober 2026" once ran
+# as the current month), spelled out in English for it (chat_router._period_hint).
+_ID_MONTH = {"januari": "January", "jan": "January", "februari": "February", "feb": "February",
+             "maret": "March", "mar": "March", "april": "April", "apr": "April", "mei": "May",
+             "juni": "June", "jun": "June", "juli": "July", "jul": "July", "agustus": "August",
+             "agu": "August", "agt": "August", "september": "September", "sep": "September",
+             "oktober": "October", "okt": "October", "november": "November", "nov": "November",
+             "desember": "December", "des": "December"}
+_ID_MONTH_RE = re.compile(r"\b(januari|februari|maret|april|mei|juni|juli|agustus|september|oktober|november"
+                          r"|desember|okt|agu|agt|des)\b(?:\s+((?:19|20)\d{2}))?", re.IGNORECASE)
+_ID_QUARTER_RE = re.compile(r"\b(?:triwulan|kuartal|caturwulan)\s+(pertama|kedua|ketiga|keempat|i{1,3}|iv|[1-4])"
+                            r"(?:\s+(?:tahun\s+)?((?:19|20)\d{2}))?", re.IGNORECASE)
+_ID_QUARTER = {"pertama": 1, "kedua": 2, "ketiga": 3, "keempat": 4, "i": 1, "ii": 2, "iii": 3, "iv": 4}
+_ID_RELATIVE = [
+    (re.compile(r"\bbulan\s+(?:lalu|kemarin|sebelumnya)\b", re.I), "last month"),
+    (re.compile(r"\bbulan\s+ini\b", re.I), "this month"),
+    (re.compile(r"\btahun\s+(?:lalu|kemarin|sebelumnya)\b", re.I), "last year"),
+    (re.compile(r"\btahun\s+ini\b", re.I), "this year"),
+    (re.compile(r"\bminggu\s+(?:lalu|kemarin)\b", re.I), "last week"),
+    (re.compile(r"\bminggu\s+ini\b", re.I), "this week"),
+    (re.compile(r"\bhari\s+ini\b", re.I), "today"),
+    (re.compile(r"\bkemarin\b(?!\s)|\bkemarin$", re.I), "yesterday"),
+    (re.compile(r"\b(\d+)\s+(hari|minggu|bulan|tahun)\s+terakhir\b", re.I), None),
+]
+_ID_UNIT = {"hari": "days", "minggu": "weeks", "bulan": "months", "tahun": "years"}
+
+
+def period_in_english(text: str) -> list[str]:
+    """Indonesian period phrases in the question, in English: ["October 2026", "last month"]."""
+    out: list[str] = []
+    t = text or ""
+    for m in _ID_MONTH_RE.finditer(t):
+        out.append(_ID_MONTH[m.group(1).lower()] + (f" {m.group(2)}" if m.group(2) else ""))
+    for m in _ID_QUARTER_RE.finditer(t):
+        q = m.group(1).lower()
+        n = int(q) if q.isdigit() else _ID_QUARTER[q]
+        out.append(f"Q{n}" + (f" {m.group(2)}" if m.group(2) else "") + " (the quarter)")
+    for pattern, english in _ID_RELATIVE:
+        for m in pattern.finditer(t):
+            out.append(english or f"the last {m.group(1)} {_ID_UNIT[m.group(2).lower()]}")
+    return out
 
 
 def names_period(text: str) -> bool:
@@ -443,7 +481,8 @@ def suggest_followups(question: str, answer: str, columns: list[str],
         [{"role": "system", "content": load_prompt("chat_followups_system")},
          {"role": "user", "content": (f"TABLES USED: {', '.join(tables) or 'none'}\n"
                                       f"COLUMNS RETURNED: {', '.join(columns) or 'none'}\n\n"
-                                      f"QUESTION: {question}\n\nANSWER: {answer[:2000]}")}],
+                                      f"QUESTION: {question}\n\nANSWER: {answer[:2000]}\n\n"
+                                      f"Write the suggestions in {chat_language.name(question)}.")}],
         name="suggest_next", schema=SUGGESTIONS_SCHEMA,
         description="Record the questions the user is most likely to ask next.",
         tier="routing", temperature=0.3, max_tokens=300, task="chat_followups",

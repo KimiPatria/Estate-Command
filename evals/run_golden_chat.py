@@ -11,6 +11,11 @@ Usage (Anaconda python, repo root):
   python evals/run_golden_chat.py --runs 3             # the test
   python evals/run_golden_chat.py --only sd_002,sd_007 --runs 5
   python evals/run_golden_chat.py --database live --min-pass 0.9   # exit 1 below 90%
+  python evals/run_golden_chat.py --cases evals/golden_chat_id.yaml --runs 2   # Indonesian
+
+Every reply is also checked for its language (the case's `lang`, default en, or
+id for a case that points at an English twin with `base`). The answer decides
+the language score; ask-back options and suggested follow-ups are recorded too.
 
 Runs are not saved as few-shot examples (see --record).
 """
@@ -114,6 +119,54 @@ def answer_numbers(answer: str) -> list[float]:
     return out
 
 
+# ── reply language ─────────────────────────────────────────────────────────
+#
+# Mostly function words: names (ESTATE C) and codes appear in replies of either
+# language, so they would only blur the count.
+_ID_WORDS = set("""
+yang dan di ke dari untuk dengan pada adalah ini itu tidak ada atau juga lebih dalam oleh sebesar
+sebanyak tertinggi terendah paling sekitar hanya sedangkan sementara karena bisa akan
+saya anda kamu kami kita berapa apa mana bagaimana ingin mau jumlah bulan tahun hari minggu kebun
+janjang matang dipanen panen perkiraan ramalan proyeksi tampilkan bandingkan dibandingkan setiap
+semua lainnya lain tersebut namun tetapi masih sudah belum telah menjadi terhadap antara selama
+hingga sampai yaitu berikut seperti hasil rata-rata pemanen orang lalu depan tonase dikirim
+pabrik laporan grafik lihat silakan coba tanya dibanding naik turun sama tertentu
+""".split())
+_EN_WORDS = set("""
+the and of in to for with on is are was were this that it by from at which what how who
+highest lowest most least about only while because can will would i you we our your there
+their its has have had been be not or also more than month months year years day days
+harvested harvest bunches ripe delivered tonnes forecast expected compared other others
+each every all here show shows chart report reports try ask asked like next last
+""".split())
+_TOKENS = re.compile(r"[a-z]+(?:-[a-z]+)?")
+
+
+def detect_lang(text_: str) -> str:
+    """id | en | mixed | unknown for a reply, from its function words."""
+    t = re.sub(r"`[^`]*`|https?://\S+", " ", (text_ or "").lower())
+    t = "\n".join(line for line in t.splitlines() if not line.lstrip().startswith("|"))   # tables
+    words = _TOKENS.findall(t)
+    i = sum(w in _ID_WORDS for w in words)
+    e = sum(w in _EN_WORDS for w in words)
+    if i + e == 0:
+        return "unknown"
+    if i >= 2 * e:
+        return "id"
+    if e >= 2 * i:
+        return "en"
+    return "mixed"
+
+
+def judge_lang(want: str, resp: dict) -> dict:
+    ans = detect_lang(resp.get("answer") or "")
+    opts = [detect_lang(o) for o in resp.get("options") or []]
+    sugg = [detect_lang(o) for o in resp.get("suggestions") or []]
+    return {"want": want, "answer": ans, "options": opts, "suggestions": sugg,
+            "answer_ok": ans == want,
+            "buttons_ok": all(x in (want, "unknown") for x in opts + sugg)}
+
+
 def norm_sql(sql: str) -> str:
     return re.sub(r"\s+", " ", (sql or "").strip().lower())
 
@@ -164,7 +217,10 @@ def judge_route(case: dict, resp: dict) -> dict:
     got = resp.get("route")
     res = {"sql": resp.get("sql") or "", "answer": resp.get("answer"), "route": got,
            "sql_outcome": resp.get("sql_outcome"), "problems": []}
-    if got != want:
+    # "!report": any route but that one (the message must not be sent there).
+    if want.startswith("!") and got == want[1:]:
+        res["problems"].append(f"route {got!r}, expected anything but {want[1:]!r}")
+    elif not want.startswith("!") and got != want:
         res["problems"].append(f"route {got!r}, expected {want!r}")
     res["pass"] = not res["problems"]
     return res
@@ -219,7 +275,20 @@ def judge_overview(case: dict, resp: dict, expected: dict | None) -> dict:
 # ── main ───────────────────────────────────────────────────────────────────
 
 def load(args) -> list[dict]:
-    cases = yaml.safe_load(CASES.read_text(encoding="utf-8"))
+    path = Path(args.cases) if args.cases else CASES
+    cases = yaml.safe_load(path.read_text(encoding="utf-8"))
+    # A translated case takes everything from its English twin but the words typed.
+    if any(c.get("base") for c in cases):
+        twins = {c["id"]: c for c in yaml.safe_load(CASES.read_text(encoding="utf-8"))}
+        merged = []
+        for c in cases:
+            if c.get("base"):
+                b = {k: v for k, v in twins[c["base"]].items() if k not in ("turns", "notes")}
+                b.update(c)
+                b.setdefault("lang", "id")
+                c = b
+            merged.append(c)
+        cases = merged
     if args.only:
         want = set(args.only.split(","))
         cases = [c for c in cases if c["id"] in want]
@@ -269,6 +338,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--runs", type=int, default=3)
     ap.add_argument("--only")
+    ap.add_argument("--cases", default=None, help="case file (default evals/golden_chat.yaml)")
     ap.add_argument("--database", default="all", choices=["all", "live", "staging"])
     ap.add_argument("--check-cases", action="store_true")
     ap.add_argument("--min-pass", type=float, default=None, help="exit 1 if the overall pass rate is below this")
@@ -292,16 +362,38 @@ def main():
         # example for later questions, right or wrong. Keep the test out of that.
         chat_router.record_query = lambda *a, **k: None
 
+    # Every chat call needs an account (access.py): a throwaway admin in a
+    # temporary account store, so the real access.db is never touched.
+    import tempfile
+    import access
+    import access_testing
+    access.use_db(Path(tempfile.mkdtemp(prefix="golden_access_")) / "access.db")
+
     report, total, passed = [], 0, 0
+    lang_total = lang_passed = 0
     with TestClient(dashboard_server.app) as client:
+        access_testing.sign_in(client, "admin")
         for c in cases:
             if c["database"] == "staging" and not data_sources.get("staging").available:
                 print(f"{c['id']:7} SKIP  staging not configured"); continue
-            if c.get("measures"):
-                expected = {mid: figures(c, sql) for mid, sql in c["measures"].items()}
-            else:
-                expected = figures(c, c["reference_sql"]) if c.get("reference_sql") else None
-            trap = figures(c, c["trap_sql"]) if c.get("trap_sql") else None
+            # The reference figures: one retry, then skip the case (a database
+            # timeout is not the model's fault and must not end the whole run).
+            for attempt in (1, 2):
+                try:
+                    if c.get("measures"):
+                        expected = {mid: figures(c, sql) for mid, sql in c["measures"].items()}
+                    else:
+                        expected = figures(c, c["reference_sql"]) if c.get("reference_sql") else None
+                    trap = figures(c, c["trap_sql"]) if c.get("trap_sql") else None
+                    break
+                except Exception as e:
+                    if attempt == 2:
+                        expected = "skip"
+                        print(f"{c['id']:9} SKIP  reference SQL failed: {str(e)[:120]}")
+                    else:
+                        time.sleep(20)
+            if expected == "skip":
+                continue
             runs = []
             for _ in range(args.runs):
                 t0 = time.time()
@@ -315,29 +407,43 @@ def main():
                         "session_id": sid})
                     resp = r.json() if r.status_code == 200 else {"error_type": f"http {r.status_code}"}
                     said.append({"q": msg, "a": (resp.get("answer") or "")[:300], "route": resp.get("route")})
-                if c.get("expect_route"):
+                if c.get("kind") == "lang_only":
+                    out = judge_route(c, resp) if c.get("expect_route") else {
+                        "sql": resp.get("sql") or "", "answer": resp.get("answer"),
+                        "route": resp.get("route"), "problems": [], "pass": True}
+                elif c.get("expect_route"):
                     out = judge_route(c, resp)
                 elif c.get("kind") == "overview":
                     out = judge_overview(c, resp, expected)
                 else:
                     out = judge(c, resp, expected, trap)
+                out["lang"] = judge_lang(c.get("lang", "en"), resp)
+                out["route"] = out.get("route") or resp.get("route")
+                out["options"] = resp.get("options") or []
+                out["suggestions"] = resp.get("suggestions") or []
+                out["steps"] = [st.get("label") or st.get("text") for st in resp.get("steps") or []][:8]
                 if c.get("turns"):
                     out["conversation"] = said
                 out["seconds"] = round(time.time() - t0, 1)
                 runs.append(out)
             ok = sum(1 for x in runs if x["pass"])
+            lang_ok = sum(1 for x in runs if x["lang"]["answer_ok"])
             total += len(runs); passed += ok
+            lang_total += len(runs); lang_passed += lang_ok
             variants = len({norm_sql(x["sql"]) for x in runs})
             problems = Counter(p for x in runs for p in x["problems"])
             warned = Counter(w for x in runs for w in x.get("warnings", []))
-            print(f"{c['id']:7} {ok}/{len(runs)} pass  {variants} distinct SQL  [{c['category']}] {c['query'][:62]}")
+            got_langs = ",".join(sorted({x["lang"]["answer"] for x in runs}))
+            print(f"{c['id']:9} {ok}/{len(runs)} pass  lang {lang_ok}/{len(runs)} ({got_langs}, want {c.get('lang', 'en')})  "
+                  f"{variants} SQL  [{c['category']}] {c['query'][:56]}")
             for p, n in problems.most_common(3):
                 print(f"          x{n}  {p}")
             for w, n in warned.most_common(2):
                 print(f"          x{n}  warning: {w}")
             report.append({"id": c["id"], "category": c["category"], "query": c["query"], "database": c["database"],
                            "expected": expected, "trap": trap, "pass_rate": ok / len(runs),
-                           "distinct_sql": variants, "runs": runs})
+                           "distinct_sql": variants, "lang": c.get("lang", "en"),
+                           "lang_rate": lang_ok / len(runs), "runs": runs})
 
     rate = passed / total if total else 0.0
     by_cat: dict[str, list[float]] = {}
@@ -347,13 +453,18 @@ def main():
           f"{[r['id'] for r in report if 0 < r['pass_rate'] < 1] or 'none'})")
     for cat, rates in by_cat.items():
         print(f"  {cat:26} {sum(rates) / len(rates):.0%}")
+    lang_rate = lang_passed / lang_total if lang_total else 0.0
+    print(f"REPLY LANGUAGE {lang_passed}/{lang_total} = {lang_rate:.0%}   (wrong: "
+          f"{[r['id'] for r in report if r['lang_rate'] < 1] or 'none'})")
 
     RESULTS.mkdir(exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    payload = {"run": stamp, "runs_per_case": args.runs, "overall_pass_rate": rate, "cases": report}
-    for name in (f"golden_chat_{stamp}.json", "golden_chat_latest.json"):
+    payload = {"run": stamp, "runs_per_case": args.runs, "overall_pass_rate": rate,
+               "reply_language_rate": lang_rate, "cases": report}
+    stem = Path(args.cases).stem if args.cases else "golden_chat"
+    for name in (f"{stem}_{stamp}.json", f"{stem}_latest.json"):
         (RESULTS / name).write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
-    print(f"written evals/results/golden_chat_{stamp}.json")
+    print(f"written evals/results/{stem}_{stamp}.json")
     if args.min_pass is not None and rate < args.min_pass:
         sys.exit(1)
 

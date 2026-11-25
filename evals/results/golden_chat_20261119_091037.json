@@ -1,0 +1,133 @@
+{
+  "run": "20261119_091037",
+  "runs_per_case": 1,
+  "overall_pass_rate": 1.0,
+  "cases": [
+    {
+      "id": "tpl_001",
+      "category": "report",
+      "query": "laporan panen per divisi",
+      "database": "live",
+      "expected": null,
+      "trap": null,
+      "pass_rate": 1.0,
+      "distinct_sql": 1,
+      "runs": [
+        {
+          "sql": "",
+          "answer": "Ada laporan tersimpan untuk ini: **Harvest by division**. Pilih periodenya, lalu jalankan.",
+          "route": "report",
+          "sql_outcome": null,
+          "problems": [],
+          "pass": true,
+          "seconds": 0.7
+        }
+      ]
+    },
+    {
+      "id": "tpl_002",
+      "category": "report",
+      "query": "What reports are there?",
+      "database": "live",
+      "expected": null,
+      "trap": null,
+      "pass_rate": 1.0,
+      "distinct_sql": 1,
+      "runs": [
+        {
+          "sql": "",
+          "answer": "These are the saved reports on Live estates (BA, K3):",
+          "route": "report",
+          "sql_outcome": null,
+          "problems": [],
+          "pass": true,
+          "seconds": 0.1
+        }
+      ]
+    },
+    {
+      "id": "tpl_003",
+      "category": "report",
+      "query": "harvest per division last month",
+      "database": "live",
+      "expected": null,
+      "trap": null,
+      "pass_rate": 1.0,
+      "distinct_sql": 1,
+      "runs": [
+        {
+          "sql": "",
+          "answer": "There's a saved report for this: **Harvest by division**. Pick the period and run it.",
+          "route": "report",
+          "sql_outcome": null,
+          "problems": [],
+          "pass": true,
+          "seconds": 0.2
+        }
+      ]
+    },
+    {
+      "id": "tpl_004",
+      "category": "report",
+      "query": "tonase harian ke pabrik",
+      "database": "staging",
+      "expected": null,
+      "trap": null,
+      "pass_rate": 1.0,
+      "distinct_sql": 1,
+      "runs": [
+        {
+          "sql": "",
+          "answer": "There's a saved report for this: **Tonnes delivered per day**. Pick the period and run it.",
+          "route": "report",
+          "sql_outcome": null,
+          "problems": [],
+          "pass": true,
+          "seconds": 0.8
+        }
+      ]
+    },
+    {
+      "id": "tpl_005",
+      "category": "report",
+      "query": "show me the attendance report",
+      "database": "staging",
+      "expected": null,
+      "trap": null,
+      "pass_rate": 1.0,
+      "distinct_sql": 1,
+      "runs": [
+        {
+          "sql": "",
+          "answer": "There's a saved report for this: **Attendance by employee**. Pick the period and run it.",
+          "route": "report",
+          "sql_outcome": null,
+          "problems": [],
+          "pass": true,
+          "seconds": 0.2
+        }
+      ]
+    },
+    {
+      "id": "tpl_006",
+      "category": "report",
+      "query": "Give me a report of fertiliser usage per estate this year",
+      "database": "staging",
+      "expected": null,
+      "trap": null,
+      "pass_rate": 1.0,
+      "distinct_sql": 1,
+      "runs": [
+        {
+          "sql": "",
+          "answer": "Which measure should I use?",
+          "route": "clarify",
+          "sql_outcome": null,
+          "problems": [],
+          "pass": true,
+          "seconds": 8.9
+        }
+      ]
+    }
+  ]
+}

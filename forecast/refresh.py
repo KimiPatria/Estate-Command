@@ -3,6 +3,7 @@ One refresh command for the forecast pages (buildplan_forecast_mlops.md Phase 5)
 
     python forecast/refresh.py --source staging          # or live, or all
     python forecast/refresh.py --source all --remote     # Chronos on SageMaker
+    python forecast/refresh.py --source all --autogluon  # + the AutoGluon Lab challengers
     python forecast/refresh.py --list                    # runs, newest first
     python forecast/refresh.py --rollback <run_id>       # serve an earlier run again
 
@@ -185,6 +186,15 @@ class Run:
         if self.remote:
             cmd.append("--remote")
         self.sh(f"inference {sid}", cmd, python=PY if self.stub else _chronos_python())
+
+    def autogluon(self, sid):
+        """Opt-in (--autogluon): rebuild the AutoGluon Lab challengers. They are never
+        served, so a failure here is recorded in run.json and the refresh carries on."""
+        try:
+            self.sh(f"autogluon {sid}", [os.path.join(_DIR, "lab", "build_autogluon.py"), "--source", sid],
+                    python=_chronos_python())
+        except StepFailed as exc:
+            self.info.setdefault("warnings", []).append(f"autogluon {sid} failed (challengers only): {exc.detail}")
 
     def select(self, sid):
         self.sh(f"select {sid}", [os.path.join(_DIR, "lab", "select_source.py"), "--source", sid])
@@ -518,6 +528,8 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--source", choices=["live", "staging", "all"])
     ap.add_argument("--remote", action="store_true", help="Chronos inference as a SageMaker job")
+    ap.add_argument("--autogluon", action="store_true",
+                    help="also rebuild the AutoGluon Lab challengers (never served; ~3 min on CPU)")
     ap.add_argument("--stub-inference", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--skip-after", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--keep", type=int, default=KEEP_RUNS, help="published runs to keep")
@@ -575,6 +587,8 @@ def _refresh(sources, args, killed):
             run.extract(sid)
         for sid in sources:
             run.inference(sid)
+            if args.autogluon and not run.stub:
+                run.autogluon(sid)
             run.select(sid)
         if "live" in sources:
             run.ensemble()

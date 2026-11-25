@@ -18,6 +18,13 @@ const skip = (msg) => console.log(`skip ${msg}`);
 const browser = await chromium.launch({ channel: 'chrome' });
 const context = await browser.newContext({ viewport: { width: 1360, height: 1000 }, colorScheme: 'light' });
 const page = await context.newPage();
+
+// The theme switch lives in the settings menu (access-static/i18n.js): open it, pick the other theme, close it.
+async function toggleTheme() {
+  await page.locator('[data-settings]').click();
+  await page.locator('.set-pop .set-seg[data-group="theme"] button:not(.on)').click();
+  await page.keyboard.press('Escape');
+}
 const errors = [];
 page.on('pageerror', e => errors.push(e.message));
 page.on('console', m => {
@@ -80,7 +87,7 @@ check(new Set(tiles).size === tiles.length, `live: each modelled estate shows it
 await shot('live_light');
 
 // theme switch: tokens flip, the chart is redrawn in the new colours, the choice sticks
-await page.locator('#theme-btn').click();
+await toggleTheme();
 check(await css('--accent') === '#62b5ab' && await bodyBg() === 'rgb(22, 26, 25)', 'dark theme uses the chat tokens');
 const dark = await chartMonths();
 check(dark.line !== live.line, `chart redrawn in the dark palette (${live.line} -> ${dark.line})`);
@@ -91,7 +98,7 @@ await page.goto(`${base}/model-health?estate=k3`, { waitUntil: 'networkidle' });
 await ready();
 check(await bodyBg() === 'rgb(22, 26, 25)', 'model health opens in the theme picked on /forecast');
 check(await page.locator('#kpi-row .kpi-card').count() === 4, 'model health (live) renders its KPI row');
-await page.locator('#theme-btn').click();
+await toggleTheme();
 
 // ── staging ─────────────────────────────────────────────────────────────
 const src = await page.evaluate(() => fetch('/forecast/sources').then(r => r.json()));

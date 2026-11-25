@@ -1,0 +1,122 @@
+/* Sign-in, user admin and the account control. Loads after theme.css (the chat tokens). */
+
+.acc-center { flex: 1; display: flex; align-items: center; justify-content: center; padding: 24px 16px; overflow-y: auto; }
+.acc-card {
+  width: 100%; max-width: 380px; background: var(--surface); border: 1px solid var(--border);
+  border-radius: 16px; padding: 28px 26px 24px; box-shadow: var(--shadow);
+}
+.acc-card h1 { font-size: 20px; font-weight: 600; letter-spacing: -.3px; margin: 0 0 4px; }
+.acc-sub { font-size: 13px; color: var(--muted); margin: 0 0 20px; }
+.acc-brand { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 15px; margin-bottom: 22px; }
+.acc-field { display: flex; flex-direction: column; gap: 5px; margin-bottom: 14px; }
+.acc-field label { font-size: 12.5px; font-weight: 500; color: var(--text-2); }
+.acc-input, .acc-select {
+  height: 38px; border-radius: 10px; border: 1px solid var(--border-2); background: var(--bg);
+  color: var(--text); padding: 0 12px; font-size: 14px; width: 100%; box-sizing: border-box;
+}
+.acc-input:focus, .acc-select:focus { outline: 2px solid var(--accent); outline-offset: 0; border-color: transparent; }
+.acc-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 38px; padding: 0 16px;
+  border-radius: 10px; border: 1px solid var(--accent); background: var(--accent); color: var(--on-accent);
+  font-size: 14px; font-weight: 600; cursor: pointer; text-decoration: none;
+}
+.acc-btn:hover:not(:disabled) { background: var(--accent-2); border-color: var(--accent-2); }
+.acc-btn:disabled { opacity: .55; cursor: not-allowed; }
+.acc-btn.wide { width: 100%; }
+.acc-btn.ghost { background: none; color: var(--text); border-color: var(--border-2); }
+.acc-btn.ghost:hover:not(:disabled) { background: var(--bg-hover); border-color: var(--border-2); }
+.acc-btn.small { height: 30px; padding: 0 11px; font-size: 12.5px; border-radius: 8px; }
+.acc-link { font-size: 13px; color: var(--muted); }
+.acc-err {
+  font-size: 13px; color: var(--danger); background: var(--danger-bg); border: 1px solid var(--danger-bd);
+  border-radius: 10px; padding: 8px 11px; margin-bottom: 14px;
+}
+
+/* ── account control (session.js) ───────────────────────────────────── */
+.acct { position: relative; }
+.acct-btn {
+  display: inline-flex; align-items: center; gap: 7px; height: 32px; padding: 0 10px 0 4px; border-radius: 99px;
+  border: none; background: none; color: var(--text-2); font-size: 13px; font-weight: 500; cursor: pointer;
+}
+.acct-btn:hover { background: var(--bg-hover); }
+.acct-av {
+  width: 24px; height: 24px; border-radius: 50%; background: var(--accent-soft, var(--bg-soft)); color: var(--accent);
+  display: inline-flex; align-items: center; justify-content: center; font-size: 11.5px; font-weight: 700;
+  text-transform: uppercase;
+}
+.acct-name { max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.acct-pop {
+  position: absolute; right: 0; top: calc(100% + 6px); z-index: 60; min-width: 230px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--shadow);
+  padding: 6px;
+}
+.acct-pop.up { top: auto; bottom: calc(100% + 6px); left: 0; right: auto; }
+.acct-head { padding: 8px 10px 8px; border-bottom: 1px solid var(--border); margin-bottom: 4px; }
+.acct-head b { display: block; font-size: 13.5px; font-weight: 600; }
+.acct-head span { display: block; font-size: 12px; color: var(--muted); margin-top: 2px; }
+.acct-pop a {
+  display: block; padding: 7px 10px; border-radius: 8px; font-size: 13.5px; color: var(--text); text-decoration: none;
+}
+.acct-pop a:hover { background: var(--bg-hover); }
+
+/* ── user admin page ────────────────────────────────────────────────── */
+.ua-scroll { flex: 1; overflow-y: auto; }
+.ua-wrap { max-width: 1080px; margin: 0 auto; padding: 18px 16px 48px; display: flex; flex-direction: column; gap: 14px; }
+.ua-card { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 16px 18px 18px; }
+.ua-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
+.ua-head h2 { font-size: 14px; font-weight: 600; margin: 0; }
+.ua-head .sub { font-size: 12.5px; color: var(--muted); }
+.ua-head .right { margin-left: auto; display: flex; gap: 8px; }
+.ua-table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+.ua-table th { text-align: left; font-size: 12px; font-weight: 500; color: var(--muted); padding: 6px 8px; border-bottom: 1px solid var(--border); }
+.ua-table td { padding: 9px 8px; border-bottom: 1px solid var(--border-s); vertical-align: middle; }
+.ua-table tr.off td { color: var(--muted); }
+.ua-tag { display: inline-block; font-size: 12px; padding: 1px 8px; border-radius: 99px; background: var(--bg-soft); color: var(--text-2); margin: 1px 2px 1px 0; }
+.ua-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 0 14px; }
+.ua-est { display: flex; flex-wrap: wrap; gap: 6px; }
+.ua-est label { display: inline-flex; align-items: center; gap: 5px; font-size: 13px; padding: 4px 9px; border: 1px solid var(--border-2); border-radius: 99px; cursor: pointer; }
+.ua-est label.on { border-color: var(--accent); color: var(--accent); }
+.ua-est input { margin: 0; }
+.ua-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.ua-dialog { border: none; border-radius: 16px; padding: 0; background: transparent; max-width: 520px; width: calc(100% - 32px); }
+.ua-dialog::backdrop { background: rgba(0, 0, 0, .35); }
+.ua-dialog .acc-card { max-width: none; }
+.ua-roles { font-size: 12.5px; color: var(--muted); margin: 4px 0 0; }
+.ua-roles b { color: var(--text-2); font-weight: 600; }
+.toast {
+  position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 80; background: var(--text); color: var(--bg);
+  padding: 8px 14px; border-radius: 10px; font-size: 13px;
+}
+@media (max-width: 640px) {
+  .ua-table .hide-sm { display: none; }
+  .acct-name { display: none; }
+}
+
+/* the chat sidebar's account row */
+.sb-account { padding-top: 6px; }
+.sb-account .acct-btn { width: 100%; height: 38px; border-radius: 10px; padding: 0 8px; justify-content: flex-start; }
+.sb-account .acct-pop { left: 0; right: auto; width: 100%; box-sizing: border-box; }
+
+/* ── settings menu: theme + page language (i18n.js) ─────────────────── */
+.set-pop {
+  position: fixed; z-index: 90; width: min(268px, calc(100vw - 16px)); box-sizing: border-box;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--shadow);
+  padding: 12px; font-family: var(--font, inherit);
+}
+.set-row + .set-row { margin-top: 12px; }
+.set-lbl { font-size: 12px; font-weight: 500; color: var(--muted); margin-bottom: 6px; }
+.set-seg { display: flex; gap: 2px; padding: 3px; border-radius: 9px; background: var(--bg-soft); }
+.set-seg button {
+  flex: 1; height: 30px; padding: 0 8px; border: none; border-radius: 7px; background: none; cursor: pointer;
+  font: inherit; font-size: 13px; color: var(--text-2); white-space: nowrap;
+}
+.set-seg button:hover { color: var(--text); }
+.set-seg button.on { background: var(--surface); color: var(--text); font-weight: 600; box-shadow: 0 1px 2px rgba(0, 0, 0, .14); }
+.set-seg button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.set-note { font-size: 11.5px; line-height: 1.45; color: var(--muted); margin: 12px 0 0; }
+.acc-corner { position: fixed; top: 12px; right: 12px; z-index: 5; }
+
+/* Indonesian pages are translated at load: hold the first paint until then
+   (and show the page anyway after 1.5 s, should the script fail). */
+html[lang="id"]:not(.i18n-ready) body { visibility: hidden; animation: i18n-show 0s linear 1.5s forwards; }
+@keyframes i18n-show { to { visibility: visible; } }

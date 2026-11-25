@@ -20,18 +20,20 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 from datetime import date, datetime
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import APIRouter
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
 import chat_charts
 import chat_events
+import chat_reports
 import chat_forecast
 import chat_intent
+import chat_language
 import chat_overview
 from chat_conversation import (
     ROUTE_CHAT,
@@ -43,6 +45,7 @@ from chat_conversation import (
     is_overview,
     is_smalltalk,
     names_period,
+    period_in_english,
     pipeline_turns,
     resolve_confirmation,
     resolve_reply,
@@ -53,6 +56,7 @@ from chat_conversation import (
 )
 from chat_history import (
     add_turn,
+    session_visible,
     delete_last_turn,
     delete_session,
     ensure_session,
@@ -76,7 +80,9 @@ from config import (
     ESTATES,
     RAG_SOURCE_DEFAULT,
 )
+import access
 import data_sources
+import sql_scope
 from error_handler import is_off_domain, known_on_domain
 from estates import detect_estate_mentions, strip_estate_mentions
 from guardrails import apply_input_guardrails, apply_output_guardrails
@@ -193,7 +199,21 @@ def _with_period(answer: str, question: str, sql: str) -> str:
     window = None if names_period(question) else _default_window(sql)
     if not window or re.search(r"\b12\s+(?:full\s+)?months?\b|\b12\s+bulan\b", answer, re.IGNORECASE):
         return answer
+    if chat_language.is_id():
+        return f"{answer.rstrip()}\n\n_Mencakup {_window_id(sql)}, karena tidak ada periode yang ditanyakan._"
     return f"{answer.rstrip()}\n\n_Covers the {window}, as no period was asked for._"
+
+
+_BULAN = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"]
+
+
+def _window_id(sql: str, today: Optional[date] = None) -> str:
+    """_default_window() in Indonesian: "12 bulan penuh terakhir: 1 Nov 2025 sampai 31 Okt 2026"."""
+    end = (today or date.today()).replace(day=1)
+    start = end.replace(year=end.year - 1)
+    last = date.fromordinal(end.toordinal() - 1)
+    return (f"12 bulan penuh terakhir: {start.day} {_BULAN[start.month - 1]} {start.year} sampai "
+            f"{last.day} {_BULAN[last.month - 1]} {last.year}")
 
 
 router = APIRouter(prefix="/chat", tags=["chat"])
@@ -216,6 +236,13 @@ class ChatRequest(BaseModel):
     # Regenerate / edit: drop the chat's newest turn first, so this message
     # replaces that exchange instead of following it.
     replace_last: bool = False
+    # A button on the page rather than typed text: {"type": "run_template",
+    # "template_id", "date_from", "date_to", "estates"} runs a saved report.
+    action: Optional[dict] = None
+    # The page language picked in the settings menu ("en" | "id"). Only decides
+    # the reply language when the message itself has none and the chat has no
+    # earlier reply to follow (chat_language.decide).
+    page_lang: Optional[str] = None
 
 
 class ChatResponse(BaseModel):
@@ -247,6 +274,7 @@ class ChatResponse(BaseModel):
     elapsed_ms: int = 0
     sql_outcome: Optional[str] = None   # generate_and_run outcome: first_ok, fixed_lint, kept_empty ...
     parts: list[dict] = []          # overview: one entry per measure {measure, label, question, sql, outcome, row_count}
+    report: Optional[dict] = None   # saved reports: the card / pick list / result the page draws (chat_reports.payload)
 
 
 class FeedbackRequest(BaseModel):
@@ -276,20 +304,23 @@ def list_databases() -> dict:
     A database that isn't configured (no connection string) is still listed, as
     unavailable, so the page can say why it can't be picked.
     """
+    # An account with no estate on a database can't use it (its estates only, B.4).
+    dbs = [
+        {
+            "key": s.id,
+            "label": s.label,
+            "description": s.description,
+            "dialect": s.dialect,
+            "available": s.available and bool(sql_scope.allowed_labels(s)),
+            "estates": sql_scope.allowed_labels(s),
+            "starters": s.starters,
+        }
+        for s in data_sources.registry().values()
+    ]
+    usable = [d["key"] for d in dbs if d["available"]]
     return {
-        "databases": [
-            {
-                "key": s.id,
-                "label": s.label,
-                "description": s.description,
-                "dialect": s.dialect,
-                "available": s.available,
-                "estates": s.entity_labels(),
-                "starters": s.starters,
-            }
-            for s in data_sources.registry().values()
-        ],
-        "default": data_sources.LIVE,
+        "databases": dbs,
+        "default": data_sources.LIVE if data_sources.LIVE in usable or not usable else usable[0],
     }
 
 
@@ -361,6 +392,22 @@ def _execute_multi(
     """
     src = data_sources.active()
     results: dict[str, tuple[list[str], list[dict], Optional[str]]] = {}
+    # The account's estates, enforced here whatever the SQL says: live by the
+    # engines it may reach, staging by rewriting the tables (sql_scope.py).
+    if not src.entities:
+        allowed = set(sql_scope.live_scope_ids(src.scopes, src.scope_order))
+        for eid in [e for e in estate_ids if e not in allowed]:
+            results[eid] = ([], [], "Not in this account's estates.")
+        estate_ids = [e for e in estate_ids if e in allowed]
+    elif sql_scope.restricted_on(src):
+        try:
+            sql = sql_scope.scope_sql(sql, src)
+        except sql_scope.ScopeError as exc:
+            log.info("[chat] query refused, it can't be limited to the account's estates: %s", exc)
+            return {eid: ([], [], f"Write the query against the documented tables only: {exc}")
+                    for eid in estate_ids}
+    if not estate_ids:
+        return results
     with ThreadPoolExecutor(max_workers=len(estate_ids)) as pool:
         futures = {
             pool.submit(_execute_safe, sql, max_rows, src.scopes[eid]["engine"], src.dialect): eid
@@ -374,7 +421,10 @@ def _execute_multi(
 def _answer_llm(messages: list[dict], *, max_tokens: int, task: str, tier: str = "main"
                 ) -> tuple[str, str, dict]:
     """call_llm() for text the user reads. When the page is watching the request
-    (chat_events.streaming) the words are sent as the model writes them."""
+    (chat_events.streaming) the words are sent as the model writes them. The
+    reply language decided for this message is stated at the end of the last
+    user message, so it is the instruction the model reads last."""
+    messages = _with_language(messages)
     if chat_events.streaming() and LLM_PROVIDER == "bedrock":
         result = llm_client.chat_stream(
             messages, on_delta=lambda piece: chat_events.send("delta", text=piece),
@@ -382,6 +432,15 @@ def _answer_llm(messages: list[dict], *, max_tokens: int, task: str, tier: str =
         )
         return result.text, "bedrock", result.usage
     return call_llm(messages, max_tokens=max_tokens, temperature=0, task=task, tier=tier)
+
+
+def _with_language(messages: list[dict]) -> list[dict]:
+    out = [dict(m) for m in messages]
+    for m in reversed(out):
+        if m.get("role") == "user" and isinstance(m.get("content"), str):
+            m["content"] = m["content"].rstrip() + "\n\n" + chat_language.line()
+            break
+    return out
 
 
 def _show_result(columns: list[str], rows: list[dict], row_count: int) -> None:
@@ -501,6 +560,31 @@ _SQL_FAIL_ANSWER = (
     "I found relevant data tables but couldn't produce a working query for that question. "
     "Try rephrasing with more specific terms, such as an estate code, date range, or metric name."
 )
+
+_OFF_DOMAIN_ANSWER_ID = (
+    "Saya hanya bisa menjawab pertanyaan tentang data perkebunan EPMS Anda: panen, karyawan, "
+    "blok, kebun, dan topik terkait. Silakan tanyakan sesuatu tentang operasional kebun Anda."
+)
+_NO_DATA_ANSWER_ID = (
+    "Saya tidak menemukan data yang relevan untuk pertanyaan itu. "
+    "Coba ubah kalimatnya atau tanyakan tentang kebun, blok, karyawan, atau periode panen tertentu."
+)
+_SQL_FAIL_ANSWER_ID = (
+    "Saya menemukan tabel data yang relevan, tetapi belum bisa membuat kueri yang berjalan untuk pertanyaan itu. "
+    "Coba tulis ulang dengan istilah yang lebih spesifik, misalnya kode kebun, rentang tanggal, atau nama ukuran."
+)
+
+
+def _off_domain_text() -> str:
+    return chat_language.pick(_OFF_DOMAIN_ANSWER, _OFF_DOMAIN_ANSWER_ID)
+
+
+def _no_data_text() -> str:
+    return chat_language.pick(_NO_DATA_ANSWER, _NO_DATA_ANSWER_ID)
+
+
+def _sql_fail_text() -> str:
+    return chat_language.pick(_SQL_FAIL_ANSWER, _SQL_FAIL_ANSWER_ID)
 
 
 # ── conversational context ─────────────────────────────────────────────────
@@ -639,7 +723,7 @@ def _answer_from_context(
         "[chat] context-answer provider=%s input=%d output=%d",
         provider_used, usage["input_tokens"], usage["output_tokens"],
     )
-    answer = answer_raw.strip() or _NO_DATA_ANSWER
+    answer = answer_raw.strip() or _no_data_text()
     answer = apply_output_guardrails(answer, context="chat")
     log.info("[chat] done %.2fs (from context)", time.monotonic() - t0)
     return ChatResponse(
@@ -696,6 +780,14 @@ def _prepare(req: ChatRequest):
             status_code=400,
             content={"detail": f"The {db.label!r} database is not configured on this server."},
         )
+    if not sql_scope.allowed_labels(db):
+        return JSONResponse(
+            status_code=403,
+            content={"detail": f"Your account has no estate on {db.label}. Pick the other database, "
+                               "or ask an admin."},
+        )
+    if req.session_id and not session_visible(req.session_id):
+        return JSONResponse(status_code=404, content={"detail": "session not found"})
 
     return message, source, model_id, db
 
@@ -708,7 +800,8 @@ def chat_message(req: ChatRequest) -> ChatResponse:
     message, source, model_id, db = prepared
     # Everything below (retrieval, SQL, execution, follow-ups) reads the source
     # in force from data_sources.active(), so it all runs inside this block.
-    with data_sources.use(db.id), chat_events.recording():
+    with data_sources.use(db.id), chat_events.recording(), \
+            chat_language.use(_reply_language(req, message)):
         return _chat_message(req, message, source, model_id, db)
 
 
@@ -725,6 +818,7 @@ async def chat_stream(req: ChatRequest):
     if isinstance(prepared, JSONResponse):
         return prepared
     message, source, model_id, db = prepared
+    user = access.current()
 
     loop = asyncio.get_running_loop()
     queue: asyncio.Queue = asyncio.Queue()
@@ -738,7 +832,8 @@ async def chat_stream(req: ChatRequest):
 
     def work() -> None:
         try:
-            with data_sources.use(db.id), chat_events.recording(sink, cancel):
+            with access.acting_as(user), data_sources.use(db.id), chat_events.recording(sink, cancel), \
+                    chat_language.use(_reply_language(req, message)):
                 resp = _chat_message(req, message, source, model_id, db)
             sink("final", resp.model_dump())
         except chat_events.Cancelled:
@@ -765,10 +860,32 @@ async def chat_stream(req: ChatRequest):
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
+def _reply_language(req: ChatRequest, message: str) -> str:
+    """The language every reply to this message is written in (chat_language)."""
+    try:
+        turns = get_turns(req.session_id, limit=8) if req.session_id else []
+    except Exception:
+        turns = []
+    lang = chat_language.decide(message, turns, req.page_lang)
+    log.info("[chat] reply language=%s", lang)
+    return lang
+
+
 _SMALLTALK_FALLBACK = (
     "Hi! Ask me anything about your plantation data: harvest, deliveries, "
     "attendance, work done, employees or blocks."
 )
+_SMALLTALK_FALLBACK_ID = (
+    "Halo! Tanyakan apa saja tentang data perkebunan Anda: panen, pengiriman, "
+    "absensi, pekerjaan, karyawan, atau blok."
+)
+
+
+def _starters(db: "data_sources.DataSource") -> list[str]:
+    """The source's starter questions, in the reply language."""
+    if chat_language.is_id() and db.starters_id:
+        return db.starters_id
+    return db.starters
 
 
 def _finish(resp: ChatResponse, t0: float) -> ChatResponse:
@@ -794,12 +911,13 @@ def _smalltalk(sid: str, message: str, turns: list[dict], source: str,
         text, provider, usage = "", None, {}
     history = pipeline_turns(turns)
     resp = ChatResponse(
-        answer=apply_output_guardrails(text.strip() or _SMALLTALK_FALLBACK, context="chat"),
+        answer=apply_output_guardrails(text.strip() or chat_language.pick(_SMALLTALK_FALLBACK, _SMALLTALK_FALLBACK_ID),
+                                      context="chat"),
         session_id=sid, route=ROUTE_CHAT, source=source,
         database=db.id, database_label=db.label,
         provider=provider, provider_label=usage.get("model") or provider,
         # Somewhere to start, but only while the chat has no real question yet.
-        suggestions=[] if history else db.starters[:3],
+        suggestions=[] if history else _starters(db)[:3],
     )
     resp = _finish(resp, t0)
     resp.turn_id = add_turn(sid, message, resp.answer, route=ROUTE_CHAT, meta={
@@ -817,6 +935,10 @@ ROUTE_EXPLAIN = "explain"
 _EXPLAIN_FALLBACK = (
     "I couldn't look that definition up just now. Try asking for the figure itself, "
     "and I'll show how it was worked out."
+)
+_EXPLAIN_FALLBACK_ID = (
+    "Saya belum bisa mencari definisi itu sekarang. Coba tanyakan angkanya langsung, "
+    "dan saya akan tunjukkan cara menghitungnya."
 )
 
 
@@ -836,7 +958,8 @@ def _explain(sid: str, message: str, turns: list[dict], source: str,
         text, provider, usage = "", None, {}
     chat_events.done("answer")
     resp = ChatResponse(
-        answer=apply_output_guardrails(text.strip() or _EXPLAIN_FALLBACK, context="chat"),
+        answer=apply_output_guardrails(text.strip() or chat_language.pick(_EXPLAIN_FALLBACK, _EXPLAIN_FALLBACK_ID),
+                                      context="chat"),
         session_id=sid, route=ROUTE_EXPLAIN, source=source,
         database=db.id, database_label=db.label,
         provider=provider, provider_label=usage.get("model") or provider,
@@ -860,9 +983,9 @@ def _off_domain(sid: str, message: str, turns: list[dict], source: str,
     """Nothing to do with the plantation: say what the assistant is for, no model call."""
     history = pipeline_turns(turns)
     resp = _finish(ChatResponse(
-        answer=_OFF_DOMAIN_ANSWER, session_id=sid, route=ROUTE_CHAT, source=source,
+        answer=_off_domain_text(), session_id=sid, route=ROUTE_CHAT, source=source,
         database=db.id, database_label=db.label, error_type="off_domain",
-        suggestions=[] if history else db.starters[:3],
+        suggestions=[] if history else _starters(db)[:3],
     ), t0)
     resp.turn_id = add_turn(sid, message, resp.answer, route=ROUTE_CHAT, meta={
         "estates": list(history[-1]["meta"].get("estates", [])) if history else [],
@@ -875,6 +998,162 @@ def _off_domain(sid: str, message: str, turns: list[dict], source: str,
 
 
 ROUTE_FORECAST = chat_forecast.ROUTE
+
+
+def _kept_scope(turns: list[dict]) -> list:
+    """A report turn neither narrows nor widens the SQL scope carried between turns."""
+    history = pipeline_turns(turns)
+    return list(history[-1]["meta"].get("estates", [])) if history else []
+
+
+def _report(sid: str, message: str, turns: list[dict], source: str, db: "data_sources.DataSource",
+            t0: float, rep_: dict) -> ChatResponse:
+    """A saved-report matter decided by chat_reports.route(): a card, a pick
+    list, the list, a re-run, or a chart of the last result."""
+    if rep_["kind"] == "run":
+        return _report_run(sid, message, turns, source, db, t0, rep_["params"])
+    lang_id = chat_language.is_id()
+    if rep_["kind"] == "chart":
+        last = rep_["turn"]
+        chat_events.step("chart", "Charting the report")
+        chart = chat_charts.plan_chart(message, last["columns"], last["rows"], use_llm=False)
+        chat_events.done("chart", status="done" if chart else "error",
+                         detail=None if chart else "Nothing in this report to chart")
+        answer = ("Ini grafiknya." if lang_id else "Here is the chart.") if chart else (
+            "Laporan ini tidak punya angka untuk digrafikkan." if lang_id
+            else "There is nothing in this report to chart.")
+        tmeta = (last.get("meta") or {}).get("template")
+        resp = _finish(ChatResponse(
+            answer=answer, session_id=sid, route=chat_reports.ROUTE, source=source, database=db.id,
+            database_label=db.label, columns=last["columns"], rows=last["rows"], row_count=last["row_count"],
+            chart=chart, report=(last.get("meta") or {}).get("report")), t0)
+        resp.turn_id = add_turn(sid, message, resp.answer, columns=resp.columns, rows=resp.rows,
+                                row_count=resp.row_count, route=chat_reports.ROUTE, meta={
+                                    "estates": _kept_scope(turns), "database": db.id, "template": tmeta,
+                                    "report": resp.report, "chart": chart, "steps": resp.steps,
+                                    "elapsed_ms": resp.elapsed_ms})
+        return resp
+
+    mode, templates = rep_["mode"], rep_["templates"]
+    extra = {}
+    if mode == "card" and templates:
+        # A period or estate written in the message is set on the card already.
+        period = chat_reports.parse_period(message, db.id) if templates[0].get("has_period") else None
+        named = chat_reports.estates_named(message, db.id)
+        extra["preset"] = {"date_from": period["from"] if period else None,
+                           "date_to": period["to"] if period else None, "estates": named or None}
+    payload = chat_reports.payload(mode, templates, db.id, **extra)
+    suggestions = [chat_reports.option_new(lang_id)] if rep_.get("strong") else []
+    resp = _finish(ChatResponse(
+        answer=chat_reports.card_answer(mode, templates, lang_id, db.label), session_id=sid,
+        route=chat_reports.ROUTE, source=source, database=db.id, database_label=db.label,
+        report=payload, suggestions=suggestions), t0)
+    resp.turn_id = add_turn(sid, message, resp.answer, route=chat_reports.ROUTE, meta={
+        "estates": _kept_scope(turns), "database": db.id, "report": payload,
+        "suggestions": suggestions, "indonesian": lang_id,
+        # A card offered without being asked for: "write a new query" answers this instead.
+        "question": message if rep_.get("strong") else None,
+        "elapsed_ms": resp.elapsed_ms})
+    return resp
+
+
+def _report_offer(sid: str, message: str, turns: list[dict], source: str, db: "data_sources.DataSource",
+                  t0: float, tpl: dict) -> ChatResponse:
+    """A data question one saved report answers well: ask before writing a query."""
+    lang_id = chat_language.is_id()
+    options = [chat_reports.option_run(tpl, lang_id), chat_reports.option_new(lang_id)]
+    answer = (f"Ada laporan tersimpan yang menjawab ini: **{tpl['name']}**. Jalankan laporan itu, "
+              f"atau saya tulis query baru?" if lang_id else
+              f"There's a saved report that answers this: **{tpl['name']}**. Run it, or should I write a new query?")
+    resp = _finish(ChatResponse(answer=answer, session_id=sid, route=chat_reports.OFFER, source=source,
+                                database=db.id, database_label=db.label, options=options), t0)
+    resp.turn_id = add_turn(sid, message, resp.answer, route=chat_reports.OFFER, meta={
+        "estates": _kept_scope(turns), "database": db.id, "options": options, "template_id": tpl["id"],
+        "question": message, "indonesian": lang_id, "elapsed_ms": resp.elapsed_ms})
+    return resp
+
+
+def _report_run(sid: str, message: str, turns: list[dict], source: str, db: "data_sources.DataSource",
+                t0: float, params: dict) -> ChatResponse:
+    """Run a saved report: bound period, the account's estates, no model call."""
+    import reports
+    lang_id = chat_language.is_id()
+    chat_events.step("report", "Running the saved report")
+    try:
+        out = chat_reports.run(params, db.id)
+    except reports.TemplateError as exc:
+        chat_events.done("report", status="error", detail=str(exc)[:120])
+        resp = _finish(ChatResponse(answer=str(exc), session_id=sid, route=chat_reports.ROUTE, source=source,
+                                    database=db.id, database_label=db.label, error_type="report_failed"), t0)
+        resp.turn_id = add_turn(sid, message, resp.answer, route=chat_reports.ROUTE, meta={
+            "estates": _kept_scope(turns), "database": db.id, "error_type": "report_failed",
+            "elapsed_ms": resp.elapsed_ms})
+        return resp
+    tpl = out["template"]
+    chat_events.done("report", detail=f"{out['row_count']:,} rows")
+    shown = out["rows"][:_MAX_ROWS]
+    chart = chat_charts.plan_chart(tpl["name"], out["columns"], shown, use_llm=False)
+    run_info = {"date_from": out["date_from"], "date_to": out["date_to"], "estates": out["estates_asked"]}
+    payload = chat_reports.payload("result", [tpl], db.id, run=run_info)
+    suggestions = chat_reports.result_suggestions(tpl, out, lang_id)
+    resp = _finish(ChatResponse(
+        answer=chat_reports.result_answer(out, lang_id, len(shown)), session_id=sid, route=chat_reports.ROUTE,
+        source=source, database=db.id, database_label=db.label, columns=out["columns"], rows=shown,
+        row_count=out["row_count"], estates_used=out["estates_used"], estates_failed=out["estates_failed"],
+        chart=chart, report=payload, suggestions=suggestions,
+        error_type="report_failed" if out.get("error") and not shown else None), t0)
+    resp.turn_id = add_turn(
+        sid, message, resp.answer, columns=resp.columns, rows=shown, row_count=resp.row_count,
+        route=chat_reports.ROUTE, meta={
+            "estates": _kept_scope(turns), "database": db.id, "report": payload, "chart": chart,
+            "suggestions": suggestions, "indonesian": lang_id, "steps": resp.steps,
+            "template": {"id": tpl["id"], "version": tpl["version"], "name": tpl["name"], "source": tpl["source"],
+                         "has_period": tpl["has_period"], **run_info},
+            "error_type": resp.error_type, "elapsed_ms": resp.elapsed_ms})
+    log.info("[chat] saved report %s (%s) %s..%s -> %d rows", tpl["id"], tpl["name"], out["date_from"],
+             out["date_to"], out["row_count"])
+    return resp
+
+
+def _denied_estates(message: str, db: "data_sources.DataSource") -> list[str]:
+    """Labels of estates named in the message that this account may not see."""
+    user = access.current()
+    if user is None or user.every_estate:
+        return []
+    if db.entities:
+        return [db.entities[c]["label"] for c in db.detect_entities(message) if not user.allows(c)]
+    named = [e for e in detect_estate_mentions(message) if e in db.scopes]
+    out = [db.scopes[e]["label"] for e in named if not user.allows(db.scopes[e]["label"])]
+    # Forecast estates that are not chat databases (EC, EB on live) are checked by the forecast.
+    return out
+
+
+def _no_access(sid: str, message: str, turns: list[dict], source: str, db: "data_sources.DataSource",
+               t0: float, denied: list[str], forecast: bool = False) -> ChatResponse:
+    """The account can't see what was asked: say so, no query, no model call."""
+    history = pipeline_turns(turns)
+    if forecast:
+        answer = chat_language.pick(
+            "The production forecast isn't part of your account. Ask an admin if you need it; "
+            "I can still answer questions about the recorded data.",
+            "Perkiraan produksi tidak termasuk dalam akun Anda. Minta ke admin jika Anda membutuhkannya; "
+            "saya tetap bisa menjawab pertanyaan tentang data yang tercatat.")
+    else:
+        allowed = sql_scope.allowed_labels(db)
+        answer = chat_language.pick(
+            f"Your account doesn't include {' and '.join(denied)}. You can ask about {', '.join(allowed)}.",
+            f"Akun Anda tidak mencakup {' dan '.join(denied)}. Anda bisa bertanya tentang {', '.join(allowed)}.")
+    resp = _finish(ChatResponse(
+        answer=answer, session_id=sid, route=ROUTE_CHAT, source=source,
+        database=db.id, database_label=db.label, error_type="no_access",
+    ), t0)
+    resp.turn_id = add_turn(sid, message, resp.answer, route=ROUTE_CHAT, meta={
+        "estates": list(history[-1]["meta"].get("estates", [])) if history else [],
+        "database": db.id,
+        "error_type": "no_access",
+        "elapsed_ms": resp.elapsed_ms,
+    })
+    return resp
 
 
 def _forecast(sid: str, message: str, turns: list[dict], source: str,
@@ -930,7 +1209,20 @@ def _chat_message(req: ChatRequest, message: str, source: str, model_id: Optiona
     agreeing = bool(turns) and not answering_us and is_confirmation(message)
 
     intent = None
+    asked_new_query = False
     if uses_data:
+        denied = _denied_estates(message, db)
+        if denied:
+            return _no_access(sid, message, turns, source, db, t0, denied)
+        # Saved reports (chat_reports.py): the Run button, follow-ups on a report,
+        # the offer's answers, and messages asking for a report. No model call.
+        if req.action and req.action.get("type") == "run_template":
+            return _report_run(sid, message, turns, source, db, t0, req.action)
+        rep_ = chat_reports.route(message, turns, db.id)
+        if rep_ and rep_["kind"] == "question":
+            message, asked_new_query = rep_["question"], True       # "write a new query": the question it offered on
+        elif rep_:
+            return _report(sid, message, turns, source, db, t0, rep_)
         intent, _ = chat_intent.classify(message, pipeline_turns(turns),
                                          agreeing=agreeing, answering_us=answering_us)
         if intent == chat_intent.CHAT:
@@ -940,7 +1232,13 @@ def _chat_message(req: ChatRequest, message: str, source: str, model_id: Optiona
         if intent == chat_intent.OFF_DOMAIN:
             return _off_domain(sid, message, turns, source, db, t0)
         if intent == chat_intent.FORECAST:
+            if not access.can(access.FORECAST):
+                return _no_access(sid, message, turns, source, db, t0, [], forecast=True)
             return _forecast(sid, message, turns, source, model_id, db, t0)
+        if intent == chat_intent.DATA and not (asked_new_query or agreeing or answering_us):
+            offered = chat_reports.offer(message, db.id)
+            if offered:
+                return _report_offer(sid, message, turns, source, db, t0, offered)
 
     # A follow-up about what is on screen points at it: nothing to ask about.
     asked = (clarify_gate(message, turns)
@@ -965,7 +1263,8 @@ def _chat_message(req: ChatRequest, message: str, source: str, model_id: Optiona
     except Exception as exc:
         log.warning("[chat] source=%s failed: %s", source, exc)
         return _finish(ChatResponse(
-            answer=f"The '{source}' source is unavailable right now: {exc}",
+            answer=chat_language.pick(f"The '{source}' source is unavailable right now: {exc}",
+                                      f"Sumber '{source}' sedang tidak tersedia: {exc}"),
             session_id=sid,
             route=source,
             source=source,
@@ -1050,7 +1349,17 @@ def _scope(message: str, turns: list[dict]) -> tuple[list[str], list[str], str, 
     # "Estate C against the other estates": named, but set against the rest, so
     # every estate is queried and the one named is only the focus.
     widen = widens_scope(message)
-    if src.entities:
+    if src.entities and sql_scope.restricted_on(src):
+        # An account limited to some estates: they are the whole world. The
+        # WHERE hint names them, and _execute_multi enforces them in the SQL.
+        estate_ids = list(src.scope_order)
+        allowed = sql_scope.staging_codes(src.entities)
+        named = [] if widen else [c for c in (src.detect_entities(message) or carried_estates(message, turns))
+                                  if c in allowed]
+        entity_codes = named or allowed
+        hint = src.scope_hint(entity_codes)
+        sql_question = f"{message}\n{hint}" if hint else message
+    elif src.entities:
         # Staging holds every estate in one database: nothing to fan out over,
         # the estates named (or carried from the last turn) become a WHERE hint.
         estate_ids = list(src.scope_order)
@@ -1064,10 +1373,12 @@ def _scope(message: str, turns: list[dict]) -> tuple[list[str], list[str], str, 
         sql_question = f"{message}\n{hint}" if hint else message
     else:
         mentioned_estates = detect_estate_mentions(message)
+        allowed = sql_scope.live_scope_ids(ESTATES, ESTATE_ORDER)
         if widen:
-            estate_ids = list(ESTATE_ORDER)
+            estate_ids = list(allowed)
         else:
-            estate_ids = mentioned_estates or carried_estates(message, turns) or list(ESTATE_ORDER)
+            estate_ids = [e for e in (mentioned_estates or carried_estates(message, turns)) if e in allowed] \
+                or list(allowed)
         # SQL generation only — table retrieval and the final answer still see
         # the original message. See strip_estate_mentions() docstring for why.
         sql_question = strip_estate_mentions(message, mentioned_estates) if mentioned_estates else message
@@ -1384,7 +1695,7 @@ def _run_overview_pipeline(sid: str, message: str, turns: list[dict], t0: float
     chat_events.attach("sql_outcome", f"overview:{outcome}")
     failed = [p["label"] for p in parts if not p["row_count"]]
     if not results:
-        return ChatResponse(answer=_SQL_FAIL_ANSWER, session_id=sid, route="overview",
+        return ChatResponse(answer=_sql_fail_text(), session_id=sid, route="overview",
                             tables_used=tables, error_type="no_data", parts=parts,
                             sql_outcome=f"overview:{outcome}"), None
 
@@ -1424,7 +1735,7 @@ def _run_overview_pipeline(sid: str, message: str, turns: list[dict], t0: float
         max_tokens=800, task="chat_overview_answer", tier="reasoning")
     chat_events.done("answer")
     _wait_chart(chart_future)
-    answer = apply_output_guardrails(answer_raw.strip() or _NO_DATA_ANSWER, context="chat")
+    answer = apply_output_guardrails(answer_raw.strip() or _no_data_text(), context="chat")
 
     used_labels = ([src.entities[c]["label"] for c in entity_codes] if src.entities
                    else [src.scopes[e]["label"] for e in estate_ids])
@@ -1441,6 +1752,27 @@ def _run_overview_pipeline(sid: str, message: str, turns: list[dict], t0: float
     ), stats
 
 
+def _period_hint(message: str, turns: list[dict], src: "data_sources.DataSource") -> Optional[str]:
+    """A line for the SQL writer about the period, or None.
+
+    Indonesian period words are spelled out in English ("bulan Oktober 2026" once
+    ran as the current month). On staging, a question that names no period, in a
+    chat whose recent questions named none either, is told the default rule
+    outright: an Indonesian question got last month instead of the last 12 full
+    months on 2 of 2 runs, where the English one never did. A follow-up after a
+    question with a period is left to inherit it from the conversation.
+    """
+    english = period_in_english(message)
+    if english:
+        return "Period named in the question, in English: " + "; ".join(english) + "."
+    if names_period(message) or not src.entities:
+        return None
+    if any(names_period(t.get("question") or "") for t in pipeline_turns(turns)[-2:]):
+        return None
+    return ("Period: the question names none. If it asks for a total, average, ratio or comparison, "
+            "use the default period rule: the last 12 full months.")
+
+
 def _run_sql_pipeline(
     sid: str, message: str, turns: list[dict], t0: float
 ) -> tuple[ChatResponse, Optional[dict]]:
@@ -1450,6 +1782,9 @@ def _run_sql_pipeline(
         if overview is not None:
             return overview
     estate_ids, entity_codes, sql_question = _resolve_scope(message, turns)
+    hint = _period_hint(message, turns, src)
+    if hint:
+        sql_question = f"{sql_question}\n{hint}"
 
     # ── 1. Retrieve tables (augmented with the prior question on follow-ups) ─
     chat_events.step("tables", "Finding the right tables")
@@ -1463,7 +1798,7 @@ def _run_sql_pipeline(
     if not table_cards:
         kind = "off_domain" if is_off_domain(message) else "no_data"
         log.info("[chat] no tables — %s", kind)
-        answer = _OFF_DOMAIN_ANSWER if kind == "off_domain" else _NO_DATA_ANSWER
+        answer = _off_domain_text() if kind == "off_domain" else _no_data_text()
         return ChatResponse(
             answer=answer,
             session_id=sid,
@@ -1487,7 +1822,7 @@ def _run_sql_pipeline(
 
     if res.outcome in ("no_sql", "unsafe"):
         return ChatResponse(
-            answer=_NO_DATA_ANSWER if res.outcome == "no_sql" else _SQL_FAIL_ANSWER,
+            answer=_no_data_text() if res.outcome == "no_sql" else _sql_fail_text(),
             session_id=sid,
             sql=sql,
             tables_used=table_names,
@@ -1506,7 +1841,7 @@ def _run_sql_pipeline(
             success=False, error=res.exec_results[estate_ids[0]][2], source=src.id,
         )
         return ChatResponse(
-            answer=_SQL_FAIL_ANSWER,
+            answer=_sql_fail_text(),
             session_id=sid,
             sql=sql,
             tables_used=table_names,
@@ -1562,7 +1897,7 @@ def _run_sql_pipeline(
         else PROVIDER_LABELS.get(provider_used, provider_used)
     )
 
-    answer = answer_raw.strip() or _NO_DATA_ANSWER
+    answer = answer_raw.strip() or _no_data_text()
     answer = apply_output_guardrails(answer, context="chat")
     answer = _with_period(answer, message, sql)
 
@@ -1611,6 +1946,29 @@ _SQL_SOURCE = SqlRagSource(_route_followup, _answer_from_context, _run_sql_pipel
 
 # ── session endpoints ──────────────────────────────────────────────────────
 
+_NOT_FOUND = {"detail": "session not found"}
+
+
+@router.get("/report-export")
+def report_export(template_id: str, date_from: Optional[str] = None, date_to: Optional[str] = None,
+                  estates: Optional[str] = None, format: Literal["csv", "xlsx"] = "xlsx"):
+    """A saved report as a file, for the chat's download links: published
+    templates only, the account's estates only (reports.run_template)."""
+    import reports
+    tpl = reports.get(template_id)
+    if not tpl or tpl["status"] != "published":
+        return JSONResponse(status_code=404, content={"detail": "That saved report isn't available."})
+    try:
+        codes = [e for e in (estates or "").split(",") if e.strip()] or None
+        out = reports.run_template(template_id, date_from, date_to, codes)
+    except reports.TemplateError as exc:
+        return JSONResponse(status_code=400, content={"detail": str(exc)})
+    if out["error"] and not out["rows"]:
+        return JSONResponse(status_code=400, content={"detail": out["error"]})
+    body, mime, fname = reports.export_file(out, format)
+    return Response(content=body, media_type=mime, headers={"Content-Disposition": f'attachment; filename="{fname}"'})
+
+
 @router.get("/sessions")
 def sessions_index():
     return {"sessions": list_sessions()}
@@ -1618,12 +1976,16 @@ def sessions_index():
 
 @router.get("/sessions/{session_id}")
 def session_detail(session_id: str):
+    if not session_visible(session_id):
+        return JSONResponse(status_code=404, content=_NOT_FOUND)
     return {"id": session_id, "turns": get_turns(session_id, limit=100)}
 
 
 @router.patch("/sessions/{session_id}")
 def session_update(session_id: str, req: SessionUpdate):
     """Rename or pin a chat."""
+    if not session_visible(session_id):
+        return JSONResponse(status_code=404, content=_NOT_FOUND)
     if not update_session(session_id, title=req.title, pinned=req.pinned):
         return JSONResponse(status_code=404, content={"detail": "session not found or nothing to change"})
     return {"ok": True}
@@ -1635,6 +1997,8 @@ def feedback(req: FeedbackRequest):
     SQL from being shown to the SQL writer as an example of a good query."""
     if req.rating not in (None, "up", "down"):
         return JSONResponse(status_code=400, content={"detail": "rating must be 'up', 'down' or null"})
+    if not session_visible(req.session_id):
+        return JSONResponse(status_code=404, content=_NOT_FOUND)
     meta = set_feedback(req.session_id, req.turn_id, req.rating)
     if meta is None:
         return JSONResponse(status_code=404, content={"detail": "turn not found"})
@@ -1656,6 +2020,8 @@ def feedback(req: FeedbackRequest):
 
 @router.delete("/sessions/{session_id}")
 def session_remove(session_id: str):
+    if not session_visible(session_id):
+        return JSONResponse(status_code=404, content=_NOT_FOUND)
     deleted = delete_session(session_id)
     if not deleted:
         return JSONResponse(status_code=404, content={"detail": "session not found"})

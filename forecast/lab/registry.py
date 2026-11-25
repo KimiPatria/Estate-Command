@@ -26,7 +26,9 @@ Adding a model
 1. Append a spec to MODELS: a fixed id, a label, a fixed colour (colour follows
    the model, never its position in a selection), the grains it produces and
    its source: "live" (computed per request by experiment_router.py -- cheap
-   things only) or "artifact" (written by build_artifacts.py, read here).
+   things only), "artifact" (written by build_artifacts.py, read here),
+   "autogluon" (written by build_autogluon.py, read here) or "derived" (a
+   combination of other models: fixed weights, or "combine": "stack").
 2. For "artifact", add a producer to build_artifacts.PRODUCERS writing the
    ARTIFACT schema below; for "live", add a branch to experiment_router._live.
 Palette slots left for new models: see FREE_COLOURS (validated all-pairs with
@@ -157,6 +159,87 @@ MODELS = [
               "(never tuned). The two fail in opposite ways (Chronos holds a peak too "
               "long, the profile is slow on level shifts). Staging, origins with a "
               "year of context: 11.3% sMAPE steps 1-3 vs 18.9% for Chronos alone."},
+    # Hybrid experiment 2026-11-18 (forecast/experiments/hybrids_2026-11-18/): more
+    # combinations, all Lab challengers, never served. No hue is free, so they keep the
+    # combination aqua and are told apart by dash, legend and table view.
+    {"id": "combo_seasadj_profile", "label": "Chronos-2 weekly seas.-adj. + seasonal profile",
+     "color": "#1baf7a", "dash": [10, 3, 2, 3], "grains": ["month"], "source": "derived",
+     "family": "Combination", "members": ["chronos2_weekly_seasadj", "seasonal_profile"],
+     "weights": [0.5, 0.5],
+     "about": "Mean of the seasonally adjusted Chronos-2 arm and the seasonal profile, fixed "
+              "50/50 (never tuned). As the weekly + profile combination, with the season "
+              "taken out before Chronos-2."},
+    {"id": "combo3_seasadj_monthly_profile",
+     "label": "Chronos-2 seas.-adj. + monthly + seasonal profile",
+     "color": "#1baf7a", "dash": [14, 4], "grains": ["month"], "source": "derived",
+     "family": "Combination",
+     "members": ["chronos2_weekly_seasadj", "chronos2_monthly", "seasonal_profile"],
+     "weights": [1 / 3, 1 / 3, 1 / 3],
+     "about": "Equal thirds of the seasonally adjusted Chronos-2 arm, Chronos-2 monthly and "
+              "the seasonal profile (never tuned). Picked after a first look at four "
+              "variants on these backtests, so its figures are optimistic until the shadow "
+              "log confirms them."},
+    {"id": "stack_chronos_profile", "label": "Stack · Chronos-2 arms + profile + naive",
+     "color": "#1baf7a", "dash": [4, 2], "grains": ["month"], "source": "derived",
+     "family": "Combination", "combine": "stack",
+     "members": ["chronos2_monthly", "chronos2_estate_weekly", "chronos2_weekly_seasadj",
+                 "chronos2_blocks", "seasonal_profile", "naive_trailing3"],
+     "about": "Learned combination: at each origin every member is weighted by 1/MAE over the "
+              "backtest rows already resolved by then (steps 1-3 and 4-12 weighted "
+              "separately), shrunk toward equal weights while there are few rows. Leak-free: "
+              "no weight ever sees a month after its origin (registry.stack_weights)."},
+    {"id": "stack_pooled_chronos_profile", "label": "Stack (pooled) · Chronos-2 arms + profile",
+     "color": "#1baf7a", "dash": [4, 2, 1, 2], "grains": ["month"], "source": "derived",
+     "family": "Combination", "combine": "stack", "pool": True,
+     "members": ["chronos2_monthly", "chronos2_estate_weekly", "chronos2_weekly_seasadj",
+                 "chronos2_blocks", "seasonal_profile"],
+     "about": "As the stack, with two changes made after seeing it lose at steps 4-6 on the "
+              "short estates: the weights are learned on the resolved rows of every estate "
+              "in the pooling group (same source and region, scored by percentage error), so "
+              "an estate with a short record borrows its siblings' evidence; and naive last-3 "
+              "is not a member."},
+    # DL-ML hybrids: written down before any AutoGluon result was seen (2026-11-18).
+    {"id": "combo_chronos_lgbm_profile", "label": "Chronos-2 weekly + LightGBM + seasonal profile",
+     "color": "#1baf7a", "dash": [2, 2], "grains": ["month"], "source": "derived",
+     "family": "Combination",
+     "members": ["chronos2_estate_weekly", "ag_lightgbm", "seasonal_profile"],
+     "weights": [1 / 3, 1 / 3, 1 / 3],
+     "about": "DL-ML hybrid with the seasonal profile: equal thirds of Chronos-2 estate "
+              "weekly (deep learning), AutoGluon LightGBM pooled within source and region "
+              "(machine learning) and the seasonal profile (never tuned). The weekly + "
+              "profile combination with LightGBM added, so the two can be compared directly."},
+    {"id": "stack_dl_ml_pooled", "label": "Stack (pooled) · Chronos-2 + AutoGluon + profile",
+     "color": "#1baf7a", "dash": [1, 2], "grains": ["month"], "source": "derived",
+     "family": "Combination", "combine": "stack", "pool": True,
+     "members": ["chronos2_monthly", "chronos2_estate_weekly", "chronos2_weekly_seasadj",
+                 "seasonal_profile", "ag_lightgbm", "ag_autoets", "ag_theta", "ag_toto2"],
+     "about": "Learned DL-ML-statistical combination: Chronos-2 arms, the AutoGluon arms "
+              "(LightGBM, AutoETS, Theta, Toto-2) and the seasonal profile, weighted at each "
+              "origin by percentage error on the rows resolved by then across the pooling "
+              "group, steps 1-3 and 4-12 separately, shrunk toward equal while rows are few."},
+    # AutoGluon-TimeSeries arms (forecast/lab/build_autogluon.py, Chronos env), pooled
+    # within source and region. Lab challengers, never served. Drawn in neutral inks with
+    # their own dashes, like the statistical yardsticks (no hue is free).
+    {"id": "ag_lightgbm", "label": "AutoGluon · LightGBM (pooled)", "color": "#3e4744",
+     "dash": [6, 2, 2, 2], "grains": ["month"], "source": "autogluon", "family": "AutoGluon",
+     "about": "AutoGluon DirectTabular: LightGBM on lag and calendar features, fitted at "
+              "each origin on every estate of the same source and region cut at that month, "
+              "all 12 horizons at once. The machine-learning half of the DL-ML hybrids."},
+    {"id": "ag_autoets", "label": "AutoGluon · AutoETS", "color": "#5f6b67",
+     "dash": [8, 2], "grains": ["month"], "source": "autogluon", "family": "AutoGluon",
+     "about": "Exponential smoothing, the ETS form chosen per series by AICc "
+              "(statsforecast via AutoGluon). Seasonal forms need two years of data, so "
+              "on short estates it is usually a damped level."},
+    {"id": "ag_theta", "label": "AutoGluon · Theta", "color": "#5f6b67",
+     "dash": [3, 2, 8, 2], "grains": ["month"], "source": "autogluon", "family": "AutoGluon",
+     "about": "Dynamic optimised Theta (statsforecast via AutoGluon), with a seasonality "
+              "test before deseasonalising."},
+    {"id": "ag_toto2", "label": "AutoGluon · Toto-2 zero-shot", "color": "#8a938f",
+     "dash": [12, 2, 2, 2, 2, 2], "grains": ["month"], "source": "autogluon",
+     "family": "AutoGluon",
+     "about": "Datadog's Toto-2 foundation model, zero-shot through AutoGluon: a second "
+              "deep-learning model next to Chronos-2. Its weights are not pinned to a "
+              "revision (unlike Chronos-2's)."},
     {"id": "seasonal_profile", "label": "Seasonal profile", "color": "#3e4744",
      "dash": [1, 3], "grains": ["month"], "source": "live", "family": "Statistical",
      "about": "log bunches = estate level + amplitude x a month-of-year shape shared "
@@ -417,14 +500,13 @@ def backtest(model_id, estate, grain):
     path = backtest_path(model_id, estate, grain)
     if not os.path.exists(path):
         ok, reason = static_availability(model_id, estate, grain)
-        return None, reason if not ok else "backtest not built yet -- run forecast/lab/build_artifacts.py"
+        builder = "build_autogluon.py" if m["source"] == "autogluon" else "build_artifacts.py"
+        return None, reason if not ok else f"backtest not built yet -- run forecast/lab/{builder}"
     return pd.read_csv(path, dtype={"origin": str, "period": str}), ""
 
 
-def derived_backtest(model_id, estate, grain):
-    """Weighted mean of the members' walk-forward predictions, on the (origin, step)
-    rows every member has."""
-    m = model_spec(model_id)
+def _member_frames(m, estate, grain):
+    """([member backtest indexed by (origin, step)], shared index) or (None, reason)."""
     frames = []
     for member in m["members"]:
         df, why = backtest(member, estate, grain)
@@ -434,8 +516,121 @@ def derived_backtest(model_id, estate, grain):
     idx = frames[0].index
     for f in frames[1:]:
         idx = idx.intersection(f.index)
+    return frames, idx
+
+
+# -- stacked combinations (derived models with "combine": "stack") ------------------------
+# A forecast combination whose weights are learned, leak-free, from the walk-forward
+# record itself (inverse-MAE weighting, Bates & Granger 1969). At an origin o each
+# member's MAE is taken over the backtest rows already RESOLVED at o (target period
+# <= o, scoreable, on the (origin, step) rows every member shares), and its weight is
+# 1/MAE, normalised. With n resolved rows the weights are shrunk toward equal:
+# w = n/(n+K) * inverse-MAE + K/(n+K) * equal, so an early origin is close to a plain
+# mean. Weights are fitted per horizon bucket: Chronos tends to win the first months
+# and the seasonal models the later ones, so one set of weights would blur both.
+# The forward forecast uses the weights at its anchor: every resolved backtest row.
+# AutoGluon's own WeightedEnsemble was not used for this: it fits its weights on ONE
+# held-out window as long as the horizon (12 months), which most estates' 17-22
+# months cannot spare; this uses every past origin as a validation window instead.
+STACK_BUCKETS = ((1, 3), (4, MAX_H))
+STACK_SHRINK_K = 12
+# "pool": True learns the weights on the resolved rows of every estate in the target's
+# pooling group (same source and seasonal region, as the seasonal profile pools), so a
+# short estate borrows its siblings' evidence. Rows from several estates differ in
+# scale, so a pooled stack scores members by absolute percentage error, not MAE.
+
+
+def _bucket(step):
+    return next((i for i, (lo, hi) in enumerate(STACK_BUCKETS) if lo <= step <= hi),
+                len(STACK_BUCKETS) - 1)
+
+
+def _stack_weights_at(groups, origin, scale_free=False):
+    """Per bucket: (weights, n resolved rows) for a forecast issued at `origin` (a
+    period string). groups: [(member frames, shared index)], one per estate whose
+    record is used. Only rows whose target period is <= origin are used."""
+    k = len(groups[0][0])
+    errs = [[] for _ in STACK_BUCKETS]
+    for frames, idx in groups:
+        base = frames[0].loc[idx]
+        resolved = (base["scoreable"].astype(bool) & (base["period"].astype(str) <= str(origin))).to_numpy()
+        steps = idx.get_level_values("step")
+        actual = base["actual"].astype(float).to_numpy()
+        if scale_free:
+            resolved &= actual > 0
+        for b, (lo, hi) in enumerate(STACK_BUCKETS):
+            sel = resolved & (steps >= lo) & (steps <= hi)
+            if not sel.any():
+                continue
+            e = np.stack([np.abs(f.loc[idx, "pred"].astype(float).to_numpy()[sel] - actual[sel])
+                          for f in frames])
+            errs[b].append(e / actual[sel] if scale_free else e)
+    out, equal = [], np.full(k, 1.0 / k)
+    for b in range(len(STACK_BUCKETS)):
+        if not errs[b]:
+            out.append((equal, 0))
+            continue
+        e = np.concatenate(errs[b], axis=1)
+        n = e.shape[1]
+        inv = 1.0 / np.maximum(e.mean(axis=1), 1e-9)
+        lam = n / (n + STACK_SHRINK_K)
+        out.append((lam * inv / inv.sum() + (1 - lam) * equal, n))
+    return out
+
+
+def _stack_groups(m, estate, grain):
+    """[(frames, idx)] whose resolved rows a stack learns from: the estate alone, or
+    with "pool" every estate of its pooling group whose members all backtest."""
+    own, idx = _member_frames(m, estate, grain)
+    if own is None:
+        return None, idx
+    groups = [(own, idx)]
+    if m.get("pool"):
+        spec = ESTATES[estate]
+        for e, sp in ESTATES.items():
+            if e == estate or sp["source"] != spec["source"] or sp.get("region") != spec.get("region"):
+                continue
+            if not estate_grain_status(e, grain)[0]:
+                continue
+            frames, sidx = _member_frames(m, e, grain)
+            if frames is not None and len(sidx):
+                groups.append((frames, sidx))
+    return groups, ""
+
+
+def stack_weights(model_id, estate, grain, origin):
+    """The stack's weights for a forecast issued at `origin`: [(weights, n)] per bucket,
+    or (None, reason)."""
+    m = model_spec(model_id)
+    groups, why = _stack_groups(m, estate, grain)
+    if groups is None:
+        return None, why
+    return _stack_weights_at(groups, origin, scale_free=bool(m.get("pool"))), ""
+
+
+def derived_backtest(model_id, estate, grain):
+    """Weighted mean of the members' walk-forward predictions, on the (origin, step)
+    rows every member has. A stack's weights are re-learned at every origin from the
+    rows resolved by then."""
+    m = model_spec(model_id)
+    frames, idx = _member_frames(m, estate, grain)
+    if frames is None:
+        return None, idx
     base = frames[0].loc[idx, ["period", "actual", "scoreable"]].copy()
-    base["pred"] = sum(w * f.loc[idx, "pred"].astype(float) for w, f in zip(m["weights"], frames))
+    if m.get("combine") == "stack":
+        groups, _why = _stack_groups(m, estate, grain)
+        preds = np.stack([f.loc[idx, "pred"].astype(float).to_numpy() for f in frames])
+        origins = idx.get_level_values("origin")
+        buckets = np.array([_bucket(s) for s in idx.get_level_values("step")])
+        out = np.empty(len(idx))
+        for o in origins.unique():
+            w = _stack_weights_at(groups, o, scale_free=bool(m.get("pool")))
+            for b, (wb, _n) in enumerate(w):
+                sel = (origins == o) & (buckets == b)
+                out[sel] = wb @ preds[:, sel]
+        base["pred"] = out
+    else:
+        base["pred"] = sum(w * f.loc[idx, "pred"].astype(float) for w, f in zip(m["weights"], frames))
     return base.reset_index()[BACKTEST_COLS], ""
 
 

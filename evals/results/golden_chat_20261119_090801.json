@@ -1,0 +1,28 @@
+{
+  "run": "20261119_090801",
+  "runs_per_case": 1,
+  "overall_pass_rate": 1.0,
+  "cases": [
+    {
+      "id": "tpl_006",
+      "category": "report",
+      "query": "Give me a report of fertiliser usage per estate this year",
+      "database": "staging",
+      "expected": null,
+      "trap": null,
+      "pass_rate": 1.0,
+      "distinct_sql": 1,
+      "runs": [
+        {
+          "sql": "",
+          "answer": "Which measure should I use?",
+          "route": "clarify",
+          "sql_outcome": null,
+          "problems": [],
+          "pass": true,
+          "seconds": 9.7
+        }
+      ]
+    }
+  ]
+}

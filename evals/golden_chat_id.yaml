@@ -1,0 +1,166 @@
+# Indonesian golden set: the same questions as golden_chat.yaml, asked in Bahasa Indonesia.
+#
+# Each case names its English twin with `base`. It takes the twin's reference SQL,
+# trap SQL, SQL checks and expected route, and replaces only the words the user
+# types (`query`, `turns`). The figures must be the same as for the English
+# question, and the reply must come back in the language in `lang`.
+#
+#   python evals/run_golden_chat.py --cases evals/golden_chat_id.yaml --runs 2
+#
+# Extra fields
+#   base   id of the English case in golden_chat.yaml
+#   lang   the language the reply must be in: id | en (default id in this file)
+#   kind: lang_only   no figures are checked, only the reply language (and the route,
+#                     if expect_route is given). Used by the mixed-language chats below.
+#
+# Phrasing is meant to be how estate staff type: some formal, some casual, some
+# with English words mixed in.
+
+# ── the English golden set, in Indonesian ──────────────────────────────────
+
+- {id: id_sd_001, base: sd_001, query: "Total panen tahun 2025"}
+- {id: id_sd_002, base: sd_002, query: "Bandingkan total panen tahun 2025 antara kebun BA dan kebun K3"}
+- {id: id_sd_003, base: sd_003, query: "Total janjang matang di kebun BA tahun 2025"}
+- {id: id_sd_004, base: sd_004, query: "jumlah janjang yang dipanen di K3 sepanjang 2025 berapa?"}
+- {id: id_sd_005, base: sd_005, query: "Ada berapa data panen (OPH) per kebun selama tahun 2025?"}
+- {id: id_sd_006, base: sd_006, query: "Total janjang yang dipanen pada triwulan pertama 2025"}
+- {id: id_sd_007, base: sd_007, query: "Berapa banyak data panen yang dihapus pada tahun 2025?"}
+- {id: id_sd_008, base: sd_008, query: "Total tonase yang dikirim ke pabrik dari awal sampai sekarang"}
+- {id: id_st_001, base: st_001, query: "Berapa ton yang dikirim ke pabrik per kebun pada Oktober 2026?"}
+- {id: id_st_002, base: st_002, query: "Total janjang matang yang dipanen per kebun pada September 2026"}
+- {id: id_st_003, base: st_003, query: "Berapa orang yang mangkir per kebun di bulan Oktober 2026?"}
+- {id: id_st_004, base: st_004, query: "Janjang matang yang dipanen di kebun EC pada Oktober 2026"}
+- id: id_st_005
+  base: st_005
+  turns: ["bandingkan efisiensi operasional kebun C dengan kebun lainnya"]
+  query: "Total janjang matang per hektar"
+- {id: id_st_006, base: st_006, query: "Bagaimana janjang matang per hektar Estate C dibandingkan dengan kebun lainnya?"}
+- {id: id_st_007, base: st_007, query: "Janjang matang per hektar untuk setiap kebun pada September 2026"}
+- {id: id_sd_009, base: sd_009, query: "Bagaimana total panen kebun BA tahun 2025 dibandingkan dengan kebun lainnya?"}
+- {id: id_ov_001, base: ov_001, query: "Bagaimana kinerja kebun-kebun pada September 2026?"}
+- {id: id_ov_002, base: ov_002, query: "gimana performa semua kebun bulan Oktober 2026?"}
+- {id: id_ov_003, base: ov_003, query: "Bagaimana kinerja kebun-kebun di tahun 2025?"}
+- {id: id_ov_004, base: ov_004, query: "Siapa pemanen terbaik tahun 2025?"}
+- {id: id_ov_005, base: ov_005, query: "bagaimana kinerja Estate C?"}
+- {id: id_in_001, base: in_001, query: "halo, kamu bisa bantu apa saja??"}
+- {id: id_in_002, base: in_002, query: "apa yang dimaksud dengan ripeness rate?"}
+- {id: id_in_003, base: in_003, query: "brondolan itu apa ya?"}
+- id: id_in_004
+  base: in_004
+  turns: ["total janjang matang per kebun tahun 2025"]
+  query: "yang mana paling tinggi?"
+- id: id_in_005
+  base: in_005
+  turns: ["apa yang dimaksud dengan ripeness rate?"]
+  query: "tampilkan per kebun untuk tahun 2025"
+- {id: id_fc_001, base: fc_001, query: "Bagaimana proyeksi produksi K3 untuk 3 bulan ke depan?"}
+- id: id_fc_002
+  base: fc_002
+  turns: ["Perkiraan produksi EC 3 bulan ke depan"]
+  query: "kalau EB?"
+- id: id_fc_003
+  base: fc_003
+  turns: ["Perkiraan produksi EC 3 bulan ke depan"]
+  query: "seberapa yakin perkiraannya?"
+- {id: id_fc_004, base: fc_004, query: "bagaimana cara kerja perkiraan produksi ini?"}
+- id: id_fc_005
+  base: fc_005
+  turns: ["Perkiraan produksi EC 3 bulan ke depan"]
+  query: "berapa produksi kita bulan lalu?"
+- {id: id_fc_006, base: fc_006, query: "Ramalan produksi Estate C tiga bulan ke depan"}
+- {id: id_fc_007, base: fc_007, query: "Bandingkan perkiraan produksi untuk setiap kebun"}
+- id: id_fc_008
+  base: fc_008
+  turns: ["proyeksi produksi untuk triwulan depan"]
+  query: "buatkan grafiknya"
+- {id: id_fc_009, base: fc_009, query: "perkiraan vs aktual bulan lalu"}
+- {id: id_tpl_001, base: tpl_001, query: "tolong tampilkan laporan panen per divisi"}
+- {id: id_tpl_002, base: tpl_002, query: "Laporan apa saja yang tersedia?"}
+- {id: id_tpl_003, base: tpl_003, query: "panen per divisi bulan lalu"}
+- {id: id_tpl_004, base: tpl_004, query: "laporan tonase harian ke pabrik"}
+- {id: id_tpl_005, base: tpl_005, query: "tampilkan laporan absensi"}
+- {id: id_tpl_006, base: tpl_006, query: "Buatkan laporan pemakaian pupuk per kebun tahun ini"}
+
+# ── mixed-language chats: which language should the reply be in? ───────────
+#
+# Only the reply language is scored. `lang` is what a person would expect:
+# the language of the message when it clearly has one, otherwise the language
+# the chat has been in so far.
+
+- id: mx_001
+  kind: lang_only
+  database: staging
+  category: mixed_language
+  lang: id
+  turns: ["Total ripe bunches harvested per estate in September 2026"]
+  query: "yang mana paling tinggi?"
+  notes: "the user switches to Indonesian mid-chat: the reply follows the switch"
+
+- id: mx_002
+  kind: lang_only
+  database: staging
+  category: mixed_language
+  lang: en
+  turns: ["Total janjang matang per kebun pada September 2026"]
+  query: "which one is the highest?"
+  notes: "the user switches to English mid-chat: the reply follows the switch"
+
+- id: mx_003
+  kind: lang_only
+  database: staging
+  category: mixed_language
+  lang: id
+  turns: ["Total janjang matang per kebun pada September 2026"]
+  query: "Agustus 2026?"
+  notes: "a follow-up with almost no words: the chat's language (Indonesian) should hold"
+
+- id: mx_004
+  kind: lang_only
+  database: staging
+  category: mixed_language
+  lang: id
+  turns: ["Ramalan produksi Estate C tiga bulan ke depan"]
+  query: "EB?"
+  notes: "a bare estate code after an Indonesian question: stay in Indonesian"
+
+- id: mx_005
+  kind: lang_only
+  database: staging
+  category: mixed_language
+  lang: id
+  query: "total ripe bunches per estate di bulan September 2026 berapa?"
+  notes: "Indonesian sentence with English data terms, as staff often type"
+
+- id: mx_006
+  kind: lang_only
+  database: staging
+  category: mixed_language
+  lang: en
+  query: "Total panen for Estate C in October 2026"
+  notes: "English sentence with one Indonesian data term: the reply stays English"
+
+- id: mx_007
+  kind: lang_only
+  database: staging
+  category: mixed_language
+  lang: en
+  query: "How many mangkir per estate in October 2026?"
+  notes: "English with an Indonesian attendance code"
+
+- id: mx_008
+  kind: lang_only
+  database: staging
+  category: mixed_language
+  lang: id
+  turns: ["Total janjang matang per kebun pada September 2026"]
+  query: "chart"
+  notes: "one English UI word after an Indonesian chat: stay in Indonesian"
+
+- id: mx_009
+  kind: lang_only
+  database: staging
+  category: mixed_language
+  lang: id
+  turns: ["siapa pemanen terbaik bulan September 2026?"]
+  query: "ripe bunches"
+  notes: "answering an Indonesian ask-back by clicking or typing an English option"

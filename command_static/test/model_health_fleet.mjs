@@ -13,6 +13,13 @@ const check = (ok, msg) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${msg}`); if (
 const browser = await chromium.launch({ channel: 'chrome' });
 const context = await browser.newContext({ viewport: { width: 1600, height: 1100 }, colorScheme: 'light' });
 const page = await context.newPage();
+
+// The theme switch lives in the settings menu (access-static/i18n.js): open it, pick the other theme, close it.
+async function toggleTheme() {
+  await page.locator('[data-settings]').click();
+  await page.locator('.set-pop .set-seg[data-group="theme"] button:not(.on)').click();
+  await page.keyboard.press('Escape');
+}
 const errors = [];
 page.on('pageerror', e => errors.push(e.message));
 page.on('console', m => { if (m.type() === 'error' && !m.text().startsWith('Failed to load resource')) errors.push(m.text()); });
@@ -82,9 +89,9 @@ check(await page.locator('.fc-card').count() === nAct, `status filter keeps the 
 await page.locator('#f-status button[data-v="all"]').click();
 
 // dark theme
-await page.locator('#theme-btn').click();
+await toggleTheme();
 await shot('fleet_dark', false);
-await page.locator('#theme-btn').click();
+await toggleTheme();
 
 // ── drill down ──────────────────────────────────────────────────────────────
 const target = fleet.cards.find(c => c.source === 'staging' && !c.group && c.status !== 'not_forecast');

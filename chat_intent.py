@@ -37,7 +37,8 @@ from typing import Callable, Optional
 import chat_forecast
 import data_sources
 import llm_client
-from chat_conversation import _INDONESIAN, chart_followup, is_smalltalk, widens_scope
+import chat_language
+from chat_conversation import chart_followup, is_smalltalk, widens_scope
 from config import CHAT_HISTORY_TEXT_TURNS
 from estates import detect_estate_mentions
 from prompts import load_prompt
@@ -109,6 +110,8 @@ _EXPLAIN_CUE = re.compile(
     r"|count(?:ed)?|work\w*\s+out)"
     r"|what\s+counts\s+as|difference\s+between"
     r"|apa\s+(?:itu|arti|artinya|maksud|maksudnya|bedanya)|artinya|maksudnya|definisi|jelaskan|pengertian"
+    # "apa yang dimaksud dengan ...", "arti dari ...", "... itu apa?"
+    r"|(?:yang\s+)?dimaksud(?:\s+dengan)?|(?:arti|maksud)\s+(?:dari|kata|istilah)|itu\s+apa"
     r"|cara\s+(?:menghitung|hitung)|dihitung|perbedaan)\b",
     re.IGNORECASE)
 # "What is brondolan?" (a term) but not "what is the total harvest?" (a figure).
@@ -226,7 +229,7 @@ def explain_system(src: "data_sources.DataSource") -> str:
 def explain_messages(message: str, history: list[dict]) -> list[dict]:
     src = data_sources.active()
     chat = transcript(history, _route_line) or "(nothing yet)\n"
-    language = "Indonesian" if _INDONESIAN.search(message) else "English"
+    language = chat_language.name(message)
     through = src.data_through()
     tail = f"The data runs to {through}.\n" if through else ""
     if chat_forecast.wants_forecast(message):

@@ -43,3 +43,4 @@ jobs:
           test_forecast_contract.py test_forecast_bands.py test_forecast_refresh.py
           test_forecast_ci_pipeline.py test_forecast_theme.py test_forecast_chronos_serving.py
           test_forecast_compare.py test_forecast_precompute.py test_forecast_seasadj.py
+          test_forecast_hybrids.py

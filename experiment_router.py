@@ -153,18 +153,31 @@ def _derived(spec, estate, grain):
         raise ValueError("members are anchored on different months (" + ", ".join(
             f"{reg.model_spec(m)['label']} {p['anchor']['period']}"
             for m, p in zip(spec["members"], parts)) + "); rebuild the artifacts")
+    anchor = parts[0]["anchor"]["period"]
+    if spec.get("combine") == "stack":
+        # weights learned from every backtest row resolved by the anchor (registry.stack_weights)
+        buckets, why = reg.stack_weights(spec["id"], estate, grain, anchor)
+        if buckets is None:
+            raise ValueError(f"no stack weights: {why}")
+        weights_at = lambda k: buckets[reg._bucket(k)][0]
+        notes = [f"steps {lo}-{hi}: " + ", ".join(
+                     f"{w:.2f} {reg.model_spec(m)['label']}" for m, w in zip(spec["members"], wb))
+                 + f" (from {n} resolved backtest rows)"
+                 for (lo, hi), (wb, n) in zip(reg.STACK_BUCKETS, buckets)]
+    else:
+        weights_at = lambda k: spec["weights"]
+        notes = [" + ".join(f"{w:g} x {reg.model_spec(m)['label']}"
+                            for m, w in zip(spec["members"], spec["weights"]))]
     steps = []
-    for rows in zip(*(p["steps"] for p in parts)):
+    for k, rows in enumerate(zip(*(p["steps"] for p in parts)), start=1):
         if len({r["period"] for r in rows}) != 1:
             raise ValueError("members forecast different months")
         steps.append({"period": rows[0]["period"], "lower": None, "upper": None,
-                      "value": round(sum(w * r["value"] for w, r in zip(spec["weights"], rows)))})
+                      "value": round(sum(w * r["value"] for w, r in zip(weights_at(k), rows)))})
     gens = [p.get("generated_at") for p in parts if p.get("generated_at")]
     return {"anchor": parts[0]["anchor"], "data_through": parts[0].get("data_through"),
             "generated_at": min(gens) if gens else None, "band": None,
-            "notes": [" + ".join(f"{w:g} x {reg.model_spec(m)['label']}"
-                                 for m, w in zip(spec["members"], spec["weights"]))],
-            "steps": steps}
+            "notes": notes, "steps": steps}
 
 
 def _model_result(spec, estate, grain, lab_anchor):

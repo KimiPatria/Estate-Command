@@ -43,6 +43,8 @@ from forecast_router import router as forecast_router, get_forecast, page_payloa
 from eval_router import router as eval_router
 from gis_router import router as gis_router
 from experiment_router import router as experiment_router
+import access
+from access_router import router as access_router, ACCESS_STATIC_DIR
 
 logging.basicConfig(
     level=logging.INFO,
@@ -63,9 +65,18 @@ app = FastAPI(
     description="Natural-language dashboard generator connected to the EPMS database.",
 )
 
+# Every request is checked against access.RULES before it reaches a route
+# (buildplan_access_reports.md Part B). Added before CORS so CORS stays the
+# outer layer.
+app.add_middleware(access.AccessMiddleware)
+
+# The pages are served from this origin, so they need no CORS. Other origins
+# (the Vite dev server of Estate Command proxies, so it doesn't count) are
+# listed in ACCESS_ALLOWED_ORIGINS, comma-separated.
+import os as _os
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=[o.strip() for o in _os.getenv("ACCESS_ALLOWED_ORIGINS", "").split(",") if o.strip()],
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -74,6 +85,7 @@ app.add_middleware(
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 app.mount("/report-static", StaticFiles(directory=str(REPORT_STATIC_DIR)), name="report-static")
 app.mount("/chat-static", StaticFiles(directory=str(CHAT_STATIC_DIR)), name="chat-static")
+app.mount("/access-static", StaticFiles(directory=str(ACCESS_STATIC_DIR)), name="access-static")
 app.mount("/forecast-static", StaticFiles(directory=str(FORECAST_STATIC_DIR)), name="forecast-static")
 # The built bundle when it exists, the source tree otherwise, matching the
 # same fallback the /command route takes.
@@ -81,6 +93,7 @@ COMMAND_ASSET_DIR = (COMMAND_STATIC_DIR / "dist"
                      if (COMMAND_STATIC_DIR / "dist").is_dir() else COMMAND_STATIC_DIR)
 app.mount("/command-static", StaticFiles(directory=str(COMMAND_ASSET_DIR)), name="command-static")
 
+app.include_router(access_router)
 app.include_router(report_router)
 app.include_router(chat_router)
 app.include_router(forecast_router)
@@ -361,8 +374,12 @@ def _forecast_html(name: str) -> HTMLResponse:
     """A forecast page with the default payload (live K3, 3 months) injected, so the
     first paint needs no round-trip."""
     import json
+    user = access.current()
     try:
-        data_json = json.dumps(forecast_page_payload()).replace("</script>", "<\\/script>")
+        # An account limited to some estates fetches its own payload instead
+        # (forecast_router.scoped_payload): the default one is K3's.
+        data_json = (json.dumps(forecast_page_payload()).replace("</script>", "<\\/script>")
+                     if user is None or user.every_estate else "null")
     except Exception:
         data_json = "null"
     html = (FORECAST_STATIC_DIR / name).read_text(encoding="utf-8")

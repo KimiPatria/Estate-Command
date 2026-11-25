@@ -34,8 +34,8 @@ MAX_SCATTER = 500
 SCALE_RATIO = 50          # measures further apart than this don't share an axis
 
 _WANTS = re.compile(
-    r"\b(?:charts?|graphs?|plot(?:s|ted|ting)?|visuali[sz]\w*|diagram\w*|draw"
-    r"|grafik|bagan|gambarkan|visualisasi\w*|kurva|tren(?:d)? line)\b", re.IGNORECASE)
+    r"\b(?:chart(?:s|nya|kan)?|graphs?|plot(?:s|ted|ting|kan)?|visuali[sz]\w*|diagram\w*|draw"
+    r"|grafik\w*|bagan\w*|gambarkan|visualisasi\w*|kurva\w*|tren(?:d)? line)\b", re.IGNORECASE)
 _TYPE_WORDS = [
     ("pie", re.compile(r"\b(?:pie|donut|doughnut|lingkaran)\b", re.IGNORECASE)),
     ("scatter", re.compile(r"\b(?:scatter|sebar)\b", re.IGNORECASE)),
@@ -235,6 +235,7 @@ def llm_plan(question: str, columns: list[str], kinds: dict[str, str],
     """Ask the model for a chart. Returns a spec, False for "no chart", None on failure."""
     import json
 
+    import chat_language
     import llm_client
     from prompts import load_prompt
 
@@ -244,7 +245,8 @@ def llm_plan(question: str, columns: list[str], kinds: dict[str, str],
     parsed = llm_client.chat_json(
         [{"role": "system", "content": load_prompt("chat_chart_system")},
          {"role": "user", "content": (f"QUESTION: {question}\n\nROWS RETURNED: {len(rows)}\n\n"
-                                      f"COLUMNS:\n{cols}\n\nFIRST ROWS: {sample}")}],
+                                      f"COLUMNS:\n{cols}\n\nFIRST ROWS: {sample}\n\n"
+                                      f"TITLE LANGUAGE: {chat_language.name(question)}")}],
         name="choose_chart", schema=CHART_SCHEMA,
         description="Record which chart shows the result best, or none.",
         # Nova 2 Lite, not the routing model: Nova Lite broke off this tool call

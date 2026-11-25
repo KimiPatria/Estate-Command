@@ -1,676 +1,357 @@
 """
-EPMS Report Generator — FastAPI router
-Mounted at /report on dashboard_server.py (port 8001).
+Report builder — FastAPI router, mounted at /report (buildplan_access_reports.md Part A).
 
-Two endpoints:
-  POST /report/preset   — fixed SQL, no LLM, zero token cost
-  POST /report/generate — full RAG → SQL → execute pipeline
+Every route here needs the report.build permission (access.RULES); the runs
+are still limited to the account's estates (reports.run_sql).
+
+  GET  /report/sources                       databases for the Database chip
+  GET  /report/periods?source=               quick periods, from the latest data
+  POST /report/generate                      question -> SQL (the chat's writer) -> template SQL + preview
+  POST /report/preview                       run edited template SQL for a period
+  GET  /report/templates?source=&status=     the templates
+  POST /report/templates                     save a draft
+  GET  /report/templates/{id}                one template, with its versions
+  PATCH /report/templates/{id}               edit (a new version)
+  POST /report/templates/{id}/check          the publish checks, without publishing
+  POST /report/templates/{id}/publish        publish (only if the checks pass)
+  POST /report/templates/{id}/unpublish      back to draft
+  DELETE /report/templates/{id}              delete (soft)
+  POST /report/templates/{id}/duplicate      the same report on the other database (SQL written again)
+  POST /report/templates/{id}/run            run for a period and estates
+  GET  /report/templates/{id}/export         the same, as CSV or Excel
+
+The old endpoints that ran SQL sent by the browser (/run-saved), the
+hardcoded presets (/preset) and the localStorage migration are gone; the
+presets are seeded templates now (report_seed.py).
 """
 
 import logging
 import re
-from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import date, datetime, timedelta
-from decimal import Decimal
+from datetime import date
 from typing import Literal, Optional
 
-from fastapi import APIRouter, HTTPException
-from fastapi.responses import JSONResponse
+from fastapi import APIRouter, Query
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
-from sqlalchemy import text
-from sqlalchemy.exc import SQLAlchemyError
 
-from config import engine, ESTATES
-from estates import detect_estate_mentions, resolve_scope, strip_estate_mentions
-from llm import call_llm, call_normalization_llm
-from query_normalizer import normalize_saved_query
-from metadata_loader import compact_ddl_for
-from prompt_builder import build_sql_messages, extract_sql
-from retrieval import retrieve_tables
-from saved_queries import (
-    delete_template,
-    get_all_templates,
-    get_template,
-    init_db as _init_saved_db,
-    rename_template,
-    save_template,
-    update_template_normalization,
-)
-from sql_validator import ensure_limit, validate
-
-_init_saved_db()
+import access
+import chat_events
+import data_sources
+import reports
+import sql_scope
 
 log = logging.getLogger("epms-report")
 
 router = APIRouter(prefix="/report", tags=["report"])
 
 
-# ── Pydantic models ────────────────────────────────────────────────────────
-
-class PresetRequest(BaseModel):
-    preset: Literal["general", "employee", "harvest"]
-    days: int = 30
-    estate: Optional[str] = None  # estate id (e.g. "ba") or "all"/None for every estate
+def _err(exc: Exception, status: int = 400) -> JSONResponse:
+    return JSONResponse(status_code=status, content={"detail": str(exc)})
 
 
-class GenerateReportRequest(BaseModel):
-    query: str
-    estate: Optional[str] = None
-
-
-class RunSavedRequest(BaseModel):
-    sql: str
-    name: str
-    start_date: Optional[str] = None
-    end_date: Optional[str] = None
-    estate: Optional[str] = None
-
-
-class ReportSection(BaseModel):
-    title: str
-    columns: list[str] = []
-    rows: list[dict] = []
-    sql: Optional[str] = None
-    error: Optional[str] = None
-    estates_used: list[str] = []
-    estates_failed: list[str] = []
-
-
-class ReportResponse(BaseModel):
-    title: str
-    preset: Optional[str] = None
-    sections: list[ReportSection]
-    generated_sql: Optional[str] = None
-    provider: Optional[str] = None
-    used_llm_fallback: Optional[bool] = None
-
-
-class NormalizeTemplateRequest(BaseModel):
-    sql: str
-    query: str = ""
-    name: str
-
-
-class RunTemplateRequest(BaseModel):
-    saved_query_id: str
-    date_from: str
-    date_to: str
-    granularity: Optional[Literal["day", "week", "month"]] = None
-    estate: Optional[str] = None
-
-
-class MigrateTemplatesRequest(BaseModel):
-    templates: list[dict]
-
-
-class RenameTemplateRequest(BaseModel):
-    name: str
-
-
-# ── SQL table-name extractor (for DDL context) ────────────────────────────
-
-_TABLE_RE = re.compile(
-    r'\b(?:FROM|JOIN)\s+"?([A-Za-z_][A-Za-z0-9_]*)"?',
-    re.IGNORECASE,
-)
-
-
-def _extract_table_names(sql: str) -> list[str]:
-    return list({m.group(1) for m in _TABLE_RE.finditer(sql)})
-
-
-# ── DB helper ──────────────────────────────────────────────────────────────
-
-def _coerce(v):
-    if isinstance(v, Decimal):
-        return float(v)
-    if isinstance(v, (datetime, date)):
-        return str(v)
-    if isinstance(v, (memoryview, bytes, bytearray)):
-        return None
-    return v
-
-
-def _execute(
-    sql: str,
-    params: dict | None = None,
-    max_rows: int = 1000,
-    engine_obj=None,
-) -> tuple[list[str], list[dict], Optional[str]]:
-    engine_obj = engine if engine_obj is None else engine_obj
+def _src_or_400(source: str):
     try:
-        limited = ensure_limit(sql, max_rows)
-        with engine_obj.connect() as conn:
-            result = conn.execute(text(limited), params or {})
-            columns = list(result.keys())
-            rows = [
-                {k: _coerce(v) for k, v in dict(r._mapping).items()}
-                for r in result.fetchall()
-            ]
-        return columns, rows, None
-    except SQLAlchemyError as exc:
-        err = str(exc.orig) if hasattr(exc, "orig") and exc.orig else str(exc)
-        log.warning("[report] SQL error: %s", err[:300])
-        return [], [], err
-    except Exception as exc:
-        log.warning("[report] unexpected error: %s", exc)
-        return [], [], str(exc)
+        src = data_sources.get(source)
+    except KeyError:
+        raise reports.TemplateError(f"Unknown database {source!r}.")
+    if not src.available:
+        raise reports.TemplateError(f"The {src.label} database is not configured on this server.")
+    return src
 
 
-def _execute_multi(
-    sql: str, estate_ids: list[str], params: dict | None = None, max_rows: int = 1000
-) -> dict[str, tuple[list[str], list[dict], Optional[str]]]:
-    """Run the same SQL against each estate's engine concurrently. Mirrors
-    chat_router._execute_multi — safe because each estate has its own engine/pool."""
-    results: dict[str, tuple[list[str], list[dict], Optional[str]]] = {}
-    with ThreadPoolExecutor(max_workers=len(estate_ids)) as pool:
-        futures = {
-            pool.submit(_execute, sql, params, max_rows, ESTATES[eid]["engine"]): eid
-            for eid in estate_ids
-        }
-        for fut in as_completed(futures):
-            results[futures[fut]] = fut.result()
-    return results
+# ── sources and periods ────────────────────────────────────────────────────
+
+@router.get("/sources")
+def report_sources():
+    """Same shape as /forecast/sources, for theme.js's Database chip."""
+    out = []
+    for s in data_sources.registry().values():
+        mine = sql_scope.allowed_labels(s) if s.available else []
+        out.append({
+            "id": s.id, "label": s.label, "description": s.description,
+            "available": s.available and bool(mine),
+            "reason": None if s.available and mine else (
+                "Not configured on this server" if not s.available else "None of your account's estates are here"),
+            "estates": reports.estate_choices(s.id) if s.available and mine else [],
+        })
+    usable = [s["id"] for s in out if s["available"]]
+    return {"sources": out, "default": data_sources.LIVE if data_sources.LIVE in usable or not usable else usable[0]}
 
 
-def _run_section(
-    title: str,
-    sql: str,
-    estate_ids: list[str],
-    params: dict | None = None,
-    max_rows: int = 1000,
-) -> ReportSection:
-    """Execute one section's SQL across estate_ids and merge into a single
-    ReportSection, tagging rows with _source_estate when more than one
-    estate is in scope. Estates that error are dropped, not fatal, and
-    reported via estates_failed — same graceful-degradation policy as chat."""
-    exec_results = _execute_multi(sql, estate_ids, params, max_rows)
-    ok_estates = [e for e in estate_ids if not exec_results[e][2]]
-    failed_estates = [e for e in estate_ids if exec_results[e][2]]
-
-    if not ok_estates:
-        return ReportSection(
-            title=title,
-            sql=sql.strip(),
-            error=exec_results[estate_ids[0]][2],
-            estates_failed=[ESTATES[e]["label"] for e in failed_estates],
-        )
-
-    multi_estate = len(estate_ids) > 1
-    columns = exec_results[ok_estates[0]][0]
-    combined_rows: list[dict] = []
-    for eid in ok_estates:
-        est_columns, est_rows, _ = exec_results[eid]
-        label = ESTATES[eid]["label"]
-        tagged_rows = (
-            [{**r, "_source_estate": label} for r in est_rows] if multi_estate else est_rows
-        )
-        combined_rows.extend(tagged_rows)
-    if multi_estate and "_source_estate" not in columns:
-        columns = columns + ["_source_estate"]
-
-    return ReportSection(
-        title=title,
-        columns=columns,
-        rows=combined_rows,
-        sql=sql.strip(),
-        estates_used=[ESTATES[e]["label"] for e in ok_estates],
-        estates_failed=[ESTATES[e]["label"] for e in failed_estates],
-    )
+@router.get("/periods")
+def report_periods(source: str = Query(default=data_sources.LIVE)):
+    try:
+        _src_or_400(source)
+        return reports.periods(source)
+    except reports.TemplateError as exc:
+        return _err(exc)
 
 
-# ── Preset SQL definitions ─────────────────────────────────────────────────
-# Each entry: (section_title, sql_string)
-# Date params :start_date and :end_date are injected for sections that need them.
+# ── building ───────────────────────────────────────────────────────────────
 
-_PRESETS: dict[str, list[tuple[str, str]]] = {
-
-    "general": [
-        (
-            "Workforce Summary by Estate",
-            """
-SELECT
-    e.employee_estate_code                                              AS "Estate",
-    COUNT(*)                                                            AS "Total Employees",
-    COUNT(*) FILTER (WHERE e.employee_status = 'A')                    AS "Active",
-    COUNT(*) FILTER (WHERE e.employee_status != 'A')                   AS "Inactive",
-    COUNT(*) FILTER (WHERE e.employee_job_type ILIKE '%harvest%'
-                        OR e.employee_job_type ILIKE '%panen%')        AS "Harvesters"
-FROM m_employee e
-GROUP BY e.employee_estate_code
-ORDER BY e.employee_estate_code
-""",
-        ),
-        (
-            "Block Inventory by Maturity State",
-            """
-SELECT
-    b."ESTNR"                                AS "Estate",
-    b."BSTATE"                               AS "Maturity",
-    COUNT(*)                                 AS "Blocks",
-    ROUND(COALESCE(SUM(b."BHA"), 0)::numeric, 2)  AS "Hectares (Ha)",
-    COALESCE(SUM(b."POINT"), 0)              AS "Total Palms"
-FROM "ZEPMS_EM_BLOCK_OUT" b
-GROUP BY b."ESTNR", b."BSTATE"
-ORDER BY b."ESTNR", b."BSTATE"
-""",
-        ),
-        (
-            "Harvest Output Summary (Date Range)",
-            """
-SELECT
-    o.oph_estate_code                          AS "Estate",
-    o.oph_division_code                        AS "Division",
-    COUNT(*)                                   AS "OPH Records",
-    SUM(o.bunches_total)                       AS "Total Bunches",
-    SUM(o.bunches_ripe)                        AS "Ripe",
-    SUM(o.bunches_unripe)                      AS "Unripe",
-    SUM(o.bunches_overripe)                    AS "Overripe",
-    ROUND(
-        CASE
-            WHEN SUM(o.bunches_total) > 0
-            THEN SUM(o.bunches_ripe) * 100.0 / SUM(o.bunches_total)
-            ELSE 0
-        END::numeric, 1
-    )                                          AS "Ripeness %"
-FROM t_oph o
-WHERE o.oph_created_date >= :start_date
-  AND o.oph_created_date <= :end_date
-GROUP BY o.oph_estate_code, o.oph_division_code
-ORDER BY o.oph_estate_code, o.oph_division_code
-""",
-        ),
-    ],
-
-    "employee": [
-        (
-            "Employee Directory",
-            """
-SELECT
-    e.employee_code                AS "Code",
-    e.employee_name                AS "Name",
-    e.employee_estate_code         AS "Estate",
-    e.employee_division_code       AS "Division",
-    e.employee_job_code            AS "Job Code",
-    e.employee_job_type            AS "Job Type",
-    e.employee_status              AS "Status"
-FROM m_employee e
-ORDER BY e.employee_estate_code, e.employee_division_code, e.employee_name
-""",
-        ),
-        (
-            "Attendance Summary by Employee (Date Range)",
-            """
-SELECT
-    e.employee_code                                                        AS "Code",
-    e.employee_name                                                        AS "Name",
-    e.employee_estate_code                                                 AS "Estate",
-    e.employee_division_code                                               AS "Division",
-    e.employee_job_type                                                    AS "Job Type",
-    COUNT(a.attendance_id)                                                 AS "Days Recorded",
-    COUNT(a.attendance_id) FILTER (WHERE a.attendance_is_closed = 1)      AS "Days Closed"
-FROM m_employee e
-LEFT JOIN t_attendance a
-       ON a.attendance_employee_code = e.employee_code
-      AND a.attendance_date >= :start_date
-      AND a.attendance_date <= :end_date
-WHERE e.employee_status = 'A'
-GROUP BY
-    e.employee_code, e.employee_name,
-    e.employee_estate_code, e.employee_division_code, e.employee_job_type
-ORDER BY e.employee_estate_code, e.employee_division_code, e.employee_name
-""",
-        ),
-    ],
-
-    "harvest": [
-        (
-            "Daily Harvest by Block (Date Range)",
-            """
-SELECT
-    o.oph_created_date             AS "Date",
-    o.oph_estate_code              AS "Estate",
-    o.oph_division_code            AS "Division",
-    o.oph_block_code               AS "Block",
-    COUNT(*)                       AS "OPH Count",
-    SUM(o.bunches_total)           AS "Total Bunches",
-    SUM(o.bunches_ripe)            AS "Ripe",
-    SUM(o.bunches_unripe)          AS "Unripe",
-    SUM(o.bunches_overripe)        AS "Overripe",
-    SUM(o.bunches_rotten)          AS "Rotten"
-FROM t_oph o
-WHERE o.oph_created_date >= :start_date
-  AND o.oph_created_date <= :end_date
-GROUP BY
-    o.oph_created_date, o.oph_estate_code,
-    o.oph_division_code, o.oph_block_code
-ORDER BY o.oph_estate_code, o.oph_division_code, o.oph_created_date
-""",
-        ),
-        (
-            "Average Bunch Weight by Block (Date Range)",
-            """
-SELECT
-    a.abw_estate_code                                    AS "Estate",
-    a.abw_block_code                                     AS "Block",
-    a.abw_year                                           AS "Year",
-    a.abw_month                                          AS "Month",
-    ROUND(AVG(a.abw_bunch_weight)::numeric, 2)           AS "Avg Bunch Weight (kg)",
-    COUNT(*)                                             AS "Samples"
-FROM t_abw a
-WHERE a.abw_sample_date >= :start_date
-  AND a.abw_sample_date <= :end_date
-GROUP BY a.abw_estate_code, a.abw_block_code, a.abw_year, a.abw_month
-ORDER BY a.abw_estate_code, a.abw_block_code, a.abw_year, a.abw_month
-""",
-        ),
-    ],
-}
-
-_PRESET_TITLES = {
-    "general":  "General Overview Report",
-    "employee": "Employee Report",
-    "harvest":  "Harvest Report",
-}
+class GenerateRequest(BaseModel):
+    question: str
+    source: str = data_sources.LIVE
+    date_from: Optional[str] = None
+    date_to: Optional[str] = None
 
 
-# ── Routes ─────────────────────────────────────────────────────────────────
+def _write_sql(question: str, source: str, date_from: str, date_to: str) -> dict:
+    """The chat's SQL writer (schema check, lint, corrections) for a concrete
+    period with literal dates, then the dates swapped for parameters."""
+    from chat_router import _merge_estates, generate_and_run
+    from retrieval import retrieve_examples, retrieve_tables
 
-@router.post("/preset", response_model=ReportResponse)
-def generate_preset(req: PresetRequest) -> ReportResponse:
-    days = max(7, min(req.days, 90))
-    end_dt   = date.today()
-    start_dt = end_dt - timedelta(days=days)
-    params   = {"start_date": str(start_dt), "end_date": str(end_dt)}
-    estate_ids = resolve_scope(req.estate)
+    params = reports.bind(date_from, date_to)
+    src = data_sources.get(source)
+    with data_sources.use(source), chat_events.recording() as rec:
+        if src.entities:
+            estate_ids = list(src.scope_order)
+            hint = src.scope_hint(sql_scope.staging_codes(src.entities)) if sql_scope.restricted_on(src) else None
+        else:
+            estate_ids = sql_scope.live_scope_ids(src.scopes, src.scope_order)
+            hint = None
+        period = (f"Period: from {params['date_from']} to {params['date_to']}, both days included. Write it with "
+                  f"these literal dates exactly, as <date column> >= '{params['date_from']}' AND <date column> < "
+                  f"'{params['date_to_next']}'. Do not use GETDATE(), CURRENT_DATE or any other relative date.")
+        sql_question = "\n".join(x for x in (question, period, hint) if x)
+        cards, _ = retrieve_tables(question, k=5)
+        if not cards:
+            return {"ok": False, "detail": "No table in this database fits that question. Try naming what to "
+                                           "count (bunches, tonnes, attendance, work done...)."}
+        try:
+            examples = retrieve_examples(question, k=3)
+        except Exception:
+            examples = []
+        res = generate_and_run(sql_question, question, cards, examples, None, estate_ids)
+        steps = [{"label": s.get("label"), "status": s.get("status"), "detail": s.get("detail")}
+                 for s in rec.summary()]
+    if not res.sql:
+        return {"ok": False, "detail": "No query could be written for that question.", "steps": steps}
+    template_sql, replaced = reports.parametrize(res.sql, params["date_from"], params["date_to"])
+    template_sql, uncapped = _drop_row_cap(template_sql, question)
+    columns, rows = [], []
+    if res.ran:
+        with data_sources.use(source):
+            columns, rows, _ = _merge_estates(res, estate_ids)
+    return {
+        "ok": res.ran,
+        "detail": None if res.ran else "The query could not be run on this database.",
+        "outcome": res.outcome,
+        "sql": res.sql,
+        "template_sql": template_sql,
+        "replaced": replaced,
+        "problems": reports.check_sql(template_sql, source),
+        "columns": columns,
+        "rows": rows[:200],
+        "row_count": len(rows),
+        "tables": [c.name for c in cards],
+        "params": params,
+        "steps": steps,
+        "uncapped": uncapped,
+    }
 
-    title = f"{_PRESET_TITLES[req.preset]} — Last {days} Days ({start_dt} to {end_dt})"
 
-    sections: list[ReportSection] = []
-    for section_title, sql in _PRESETS[req.preset]:
-        ok, reason = validate(sql)
-        if not ok:
-            sections.append(ReportSection(title=section_title, error=f"SQL validation: {reason}"))
-            continue
-        section = _run_section(section_title, sql, estate_ids, params)
-        sections.append(section)
-        log.info("[report/preset] %s → %d rows", section_title, len(section.rows))
-
-    return ReportResponse(title=title, preset=req.preset, sections=sections)
+_TOP_N = re.compile(r"^(\s*SELECT\s+(?:DISTINCT\s+)?)TOP\s*\(?\s*(\d+)\s*\)?\s+", re.IGNORECASE)
+_LIMIT_N = re.compile(r"\s+LIMIT\s+(\d+)\s*;?\s*$", re.IGNORECASE)
+_ASKS_TOP = re.compile(r"\b(top|first|best|worst|highest|lowest|most|least|teratas|terbaik|terburuk|tertinggi|terendah)\b",
+                       re.IGNORECASE)
 
 
-@router.post("/generate", response_model=ReportResponse)
-def generate_text_report(req: GenerateReportRequest):
-    query = (req.query or "").strip()
-    if not query:
-        raise HTTPException(status_code=400, detail="query must not be empty")
+def _drop_row_cap(sql: str, question: str) -> tuple[str, Optional[str]]:
+    """The chat's writer caps answers (TOP 100 / LIMIT 100); a report holds every
+    row. The cap goes unless the question asks for a ranking ("top 10 blocks")."""
+    if _ASKS_TOP.search(question or ""):
+        return sql, None
+    m = _TOP_N.match(sql)
+    if m:
+        return sql[:m.start()] + m.group(1) + sql[m.end():], f"TOP {m.group(2)}"
+    m = _LIMIT_N.search(sql)
+    if m:
+        return sql[:m.start()], f"LIMIT {m.group(1)}"
+    return sql, None
+
+
+@router.post("/generate")
+def report_generate(req: GenerateRequest):
+    question = (req.question or "").strip()
+    if not question:
+        return _err(reports.TemplateError("Write what the report should show."))
     from guardrails import apply_input_guardrails
-    query = apply_input_guardrails(query, context="report")
-
-    log.info('[report/generate] query="%s"', query)
-
-    from error_handler import error_response as _err_resp, is_off_domain
-
-    mentioned_estates = detect_estate_mentions(query)
-    estate_ids = resolve_scope(req.estate, query)
-    # SQL generation only — table retrieval still sees the original query.
-    # See estates.strip_estate_mentions for why this is needed.
-    sql_query = strip_estate_mentions(query, mentioned_estates) if mentioned_estates else query
-
-    # 1. Retrieve relevant tables via hybrid retrieval
-    table_cards, used_llm_fallback = retrieve_tables(query, k=5)
-    table_names = [c.name for c in table_cards]
-    log.info("[report/generate] tables: %s (llm_fallback=%s)", table_names, used_llm_fallback)
-
-    if not table_cards:
-        kind = "off_domain" if is_off_domain(query) else "no_data"
-        log.info("[report/generate] no tables retrieved — returning %s", kind)
-        return JSONResponse(content=_err_resp(kind, used_llm_fallback))
-
-    # 2. Few-shot examples from history
+    question = apply_input_guardrails(question, context="report")
     try:
-        from retrieval import retrieve_examples
-        examples = retrieve_examples(query, k=2)
-    except Exception:
-        examples = []
-
-    # 3. Build prompt and call LLM
-    messages = build_sql_messages(sql_query, table_cards, examples)
-    raw_text, provider_used, usage = call_llm(
-        messages, max_tokens=600, temperature=0, task="sql_generation"
-    )
-    log.info(
-        "[report/generate] provider=%s input=%d output=%d",
-        provider_used, usage["input_tokens"], usage["output_tokens"],
-    )
-
-    # 4. Extract SQL
-    sql = extract_sql(raw_text)
-    if not sql:
-        log.info("[report/generate] no SQL extracted")
-        return JSONResponse(content=_err_resp("no_data", used_llm_fallback))
-
-    # 5. Validate SQL
-    ok, reason = validate(sql)
-    if not ok:
-        log.info("[report/generate] SQL validation failed: %s", reason)
-        resp = _err_resp("no_data", used_llm_fallback)
-        resp["generated_sql"] = sql
-        return JSONResponse(content=resp)
-
-    # 6. Execute across the relevant estate(s)
-    section = _run_section("Query Results", sql, estate_ids)
-    if section.error:
-        log.info("[report/generate] SQL execution error")
-        resp = _err_resp("no_data", used_llm_fallback)
-        resp["generated_sql"] = sql
-        return JSONResponse(content=resp)
-    if not section.rows:
-        log.info("[report/generate] query returned 0 rows")
-        resp = _err_resp("no_data", used_llm_fallback)
-        resp["generated_sql"] = sql
-        return JSONResponse(content=resp)
-
-    log.info("[report/generate] done — %d rows", len(section.rows))
-    return ReportResponse(
-        title=f"Report: {query[:100]}",
-        sections=[section],
-        generated_sql=sql,
-        provider=provider_used,
-        used_llm_fallback=used_llm_fallback,
-    )
+        _src_or_400(req.source)
+        if req.date_from and req.date_to:
+            d_from, d_to = req.date_from, req.date_to
+        else:
+            p = reports.periods(req.source)["periods"]["latest_month"]
+            d_from, d_to = p["from"], p["to"]
+        out = _write_sql(question, req.source, d_from, d_to)
+    except reports.TemplateError as exc:
+        return _err(exc)
+    log.info('[report/generate] %s "%s" -> %s', req.source, question[:100], out.get("outcome"))
+    return out
 
 
-@router.post("/run-saved", response_model=ReportResponse)
-def run_saved_template(req: RunSavedRequest) -> ReportResponse:
-    sql = (req.sql or "").strip()
-    if not sql:
-        raise HTTPException(status_code=400, detail="sql must not be empty")
-
-    log.info('[report/run-saved] name="%s"', req.name)
-
-    ok, reason = validate(sql)
-    if not ok:
-        return ReportResponse(
-            title="Template Execution Failed",
-            sections=[ReportSection(title="Error", error=f"SQL validation: {reason}")],
-        )
-
-    params: dict | None = None
-    if req.start_date or req.end_date:
-        params = {}
-        if req.start_date:
-            params["start_date"] = req.start_date
-        if req.end_date:
-            params["end_date"] = req.end_date
-
-    estate_ids = resolve_scope(req.estate)
-    section = _run_section(req.name, sql, estate_ids, params)
-    log.info("[report/run-saved] done — %d rows, error=%s", len(section.rows), section.error)
-
-    return ReportResponse(
-        title=f"Saved Report: {req.name}",
-        sections=[section],
-    )
+class PreviewRequest(BaseModel):
+    sql: str
+    source: str = data_sources.LIVE
+    date_from: Optional[str] = None
+    date_to: Optional[str] = None
+    estates: Optional[list[str]] = None
 
 
-# ── Template management ────────────────────────────────────────────────────
-
-@router.get("/saved-templates")
-def list_saved_templates() -> list[dict]:
-    return get_all_templates()
-
-
-@router.post("/normalize-template")
-def normalize_and_save_template(req: NormalizeTemplateRequest) -> dict:
-    sql = (req.sql or "").strip()
-    if not sql:
-        raise HTTPException(status_code=400, detail="sql must not be empty")
-
-    ok, reason = validate(sql)
-    if not ok:
-        raise HTTPException(status_code=400, detail=f"SQL validation: {reason}")
-
-    table_names = _extract_table_names(sql)
+@router.post("/preview")
+def report_preview(req: PreviewRequest):
     try:
-        ddl_context = compact_ddl_for(table_names) if table_names else ""
-    except Exception:
-        ddl_context = ""
+        _src_or_400(req.source)
+        out = reports.run_sql(req.sql, req.source, req.date_from, req.date_to, req.estates)
+    except reports.TemplateError as exc:
+        return _err(exc)
+    out["rows"] = out["rows"][:200]
+    return out
 
+
+# ── templates ──────────────────────────────────────────────────────────────
+
+class TemplateFields(BaseModel):
+    name: Optional[str] = None
+    description: Optional[str] = None
+    example_questions: Optional[list[str]] = None
+    question: Optional[str] = None
+    source: Optional[str] = None
+    sql: Optional[str] = None
+    columns: Optional[list[dict]] = None
+    default_period: Optional[str] = None
+
+
+@router.get("/templates")
+def templates_list(source: Optional[str] = None, status: Optional[str] = None):
+    return {"templates": reports.list_templates(source, status)}
+
+
+@router.post("/templates")
+def templates_create(req: TemplateFields):
+    fields = req.model_dump(exclude_none=True)
     try:
-        norm = call_normalization_llm(sql, ddl_context)
-    except Exception as exc:
-        log.warning("[report/normalize-template] normalization failed: %s", exc)
-        raise HTTPException(status_code=500, detail=f"Normalization failed: {exc}")
-
-    tid = save_template(
-        name=req.name,
-        original_prompt=req.query,
-        original_sql=sql,
-        template_sql=normalize_saved_query(norm["template_sql"]),
-        has_granularity=bool(norm.get("has_granularity", False)),
-        inferred_date_column=str(norm.get("inferred_date_column", "")),
-        date_injection_needed=bool(norm.get("date_injection_needed", False)),
-        columns=[],
-    )
-    log.info("[report/normalize-template] saved id=%s name=%r", tid, req.name)
-    return get_template(tid)
+        if fields.get("sql"):
+            problems = reports.check_sql(fields["sql"], fields.get("source") or "")
+            if problems:
+                raise reports.TemplateError(" ".join(problems))
+        return reports.create(fields)
+    except (reports.TemplateError, KeyError) as exc:
+        return _err(exc)
 
 
-@router.patch("/saved-templates/{template_id}")
-def rename_saved_template(template_id: str, req: RenameTemplateRequest) -> dict:
-    if not get_template(template_id):
-        raise HTTPException(status_code=404, detail="Template not found")
-    name = req.name.strip()
-    if not name:
-        raise HTTPException(status_code=400, detail="Name must not be empty")
-    rename_template(template_id, name)
-    return get_template(template_id)
+@router.get("/templates/{tid}")
+def templates_get(tid: str, version: Optional[int] = None):
+    tpl = reports.get(tid, version)
+    if not tpl or tpl["status"] == "deleted":
+        return _err(reports.TemplateError("No such template."), 404)
+    return {**tpl, "versions": reports.versions(tid)}
 
 
-@router.delete("/saved-templates/{template_id}")
-def delete_saved_template(template_id: str) -> dict:
-    if not get_template(template_id):
-        raise HTTPException(status_code=404, detail="Template not found")
-    delete_template(template_id)
+@router.patch("/templates/{tid}")
+def templates_update(tid: str, req: TemplateFields):
+    fields = req.model_dump(exclude_none=True)
+    try:
+        cur = reports.get(tid)
+        if fields.get("sql") and cur:
+            problems = reports.check_sql(fields["sql"], cur["source"])
+            if problems:
+                raise reports.TemplateError(" ".join(problems))
+        return reports.update(tid, fields)
+    except reports.TemplateError as exc:
+        return _err(exc, 404 if "No such" in str(exc) else 400)
+
+
+@router.post("/templates/{tid}/check")
+def templates_check(tid: str):
+    try:
+        return reports.publish_checks(tid)
+    except reports.TemplateError as exc:
+        return _err(exc, 404)
+
+
+@router.post("/templates/{tid}/publish")
+def templates_publish(tid: str):
+    try:
+        return reports.publish(tid)
+    except reports.TemplateError as exc:
+        return _err(exc, 404 if "No such" in str(exc) else 400)
+
+
+@router.post("/templates/{tid}/unpublish")
+def templates_unpublish(tid: str):
+    try:
+        return reports.set_status(tid, "draft")
+    except reports.TemplateError as exc:
+        return _err(exc, 404)
+
+
+@router.delete("/templates/{tid}")
+def templates_delete(tid: str):
+    try:
+        reports.set_status(tid, "deleted")
+    except reports.TemplateError as exc:
+        return _err(exc, 404)
     return {"ok": True}
 
 
-@router.post("/run-template", response_model=ReportResponse)
-def run_template_by_id(req: RunTemplateRequest) -> ReportResponse:
-    tpl = get_template(req.saved_query_id)
-    if not tpl:
-        raise HTTPException(status_code=404, detail="Saved query not found")
-
-    sql = (tpl.get("template_sql") or tpl["original_sql"]).strip()
-
-    sql = sql.replace("{{DATE_FROM}}", req.date_from)
-    sql = sql.replace("{{DATE_TO}}", req.date_to)
-    sql = sql.replace("{{start_date}}", req.date_from)
-    sql = sql.replace("{{end_date}}", req.date_to)
-    sql = sql.replace("{{GRANULARITY}}", req.granularity or "month")
-    # Heal templates where the LLM forgot to quote the granularity inside DATE_TRUNC
-    sql = re.sub(
-        r"\bDATE_TRUNC\s*\(\s*(day|week|month)\s*,",
-        lambda m: f"DATE_TRUNC('{m.group(1)}',",
-        sql,
-        flags=re.IGNORECASE,
-    )
-
-    log.info(
-        '[report/run-template] id=%s name="%s" date_from=%s date_to=%s gran=%s',
-        req.saved_query_id, tpl["name"], req.date_from, req.date_to, req.granularity,
-    )
-
-    ok, reason = validate(sql)
-    if not ok:
-        return ReportResponse(
-            title="Template Execution Failed",
-            sections=[ReportSection(title="Error", error=f"SQL validation: {reason}")],
-        )
-
-    estate_ids = resolve_scope(req.estate)
-    section = _run_section(tpl["name"], sql, estate_ids)
-    log.info("[report/run-template] done — %d rows, error=%s", len(section.rows), section.error)
-
-    return ReportResponse(
-        title=f"Saved Report: {tpl['name']}",
-        sections=[section],
-    )
+@router.post("/templates/{tid}/duplicate")
+def templates_duplicate(tid: str):
+    """The same report on the other database. The SQL is written again for
+    that database's tables (they differ), from the template's question."""
+    tpl = reports.get(tid)
+    if not tpl or tpl["status"] == "deleted":
+        return _err(reports.TemplateError("No such template."), 404)
+    other = data_sources.STAGING if tpl["source"] == data_sources.LIVE else data_sources.LIVE
+    try:
+        _src_or_400(other)
+        p = reports.periods(other)["periods"]["latest_month"]
+        question = tpl["question"] or f"{tpl['name']}. {tpl['description']}"
+        out = _write_sql(question, other, p["from"], p["to"])
+        if not out.get("template_sql") or out.get("problems"):
+            raise reports.TemplateError(out.get("detail") or " ".join(out.get("problems") or [])
+                                        or "No query could be written on the other database.")
+        name = tpl["name"]
+        if any(t["name"].lower() == name.lower() for t in reports.list_templates(other)):
+            name = f"{name} ({other})"
+        new = reports.create({"name": name, "description": tpl["description"],
+                              "example_questions": tpl["example_questions"], "question": question,
+                              "source": other, "sql": out["template_sql"],
+                              "default_period": tpl["default_period"]})
+    except reports.TemplateError as exc:
+        return _err(exc)
+    return {**new, "generated": {k: out[k] for k in ("sql", "replaced", "columns", "row_count")}}
 
 
-@router.post("/migrate-templates")
-def migrate_templates(req: MigrateTemplatesRequest) -> dict:
-    """Accept a batch of localStorage-format templates, normalize and persist them."""
-    existing_sqls = {t["original_sql"] for t in get_all_templates()}
-    migrated = 0
+class RunRequest(BaseModel):
+    date_from: Optional[str] = None       # not needed by a template with no period
+    date_to: Optional[str] = None
+    estates: Optional[list[str]] = None
+    version: Optional[int] = None
 
-    for item in req.templates:
-        sql = (item.get("sql") or "").strip()
-        if not sql:
-            continue
-        if sql in existing_sqls:
-            continue
 
-        ok, _ = validate(sql)
-        if not ok:
-            log.warning("[migrate-templates] skipping invalid SQL for %r", item.get("name"))
-            continue
+@router.post("/templates/{tid}/run")
+def templates_run(tid: str, req: RunRequest):
+    try:
+        return reports.run_template(tid, req.date_from, req.date_to, req.estates, req.version)
+    except reports.TemplateError as exc:
+        return _err(exc, 404 if "No such" in str(exc) else 400)
 
-        table_names = _extract_table_names(sql)
-        try:
-            ddl_context = compact_ddl_for(table_names) if table_names else ""
-        except Exception:
-            ddl_context = ""
 
-        try:
-            norm = call_normalization_llm(sql, ddl_context)
-            template_sql        = normalize_saved_query(norm["template_sql"])
-            has_granularity     = bool(norm.get("has_granularity", False))
-            inferred_date_col   = str(norm.get("inferred_date_column", ""))
-            date_injection      = bool(norm.get("date_injection_needed", False))
-        except Exception as exc:
-            log.warning("[migrate-templates] normalization failed for %r: %s", item.get("name"), exc)
-            # Graceful fallback: promote :start_date/:end_date params to {{}} placeholders
-            template_sql = re.sub(r":start_date\b", "{{DATE_FROM}}", sql, flags=re.IGNORECASE)
-            template_sql = re.sub(r":end_date\b",   "{{DATE_TO}}",   template_sql, flags=re.IGNORECASE)
-            template_sql = normalize_saved_query(template_sql)
-            has_granularity   = False
-            inferred_date_col = ""
-            date_injection    = not bool(re.search(r":start_date|:end_date", sql, re.IGNORECASE))
-
-        save_template(
-            name=item.get("name") or "Migrated Template",
-            original_prompt=item.get("query") or "",
-            original_sql=sql,
-            template_sql=template_sql,
-            has_granularity=has_granularity,
-            inferred_date_column=inferred_date_col,
-            date_injection_needed=date_injection,
-            columns=[],
-        )
-        existing_sqls.add(sql)
-        migrated += 1
-        log.info("[migrate-templates] migrated %r", item.get("name"))
-
-    return {"migrated": migrated, "templates": get_all_templates()}
+@router.get("/templates/{tid}/export")
+def templates_export(tid: str, date_from: Optional[str] = None, date_to: Optional[str] = None,
+                     estates: Optional[str] = None,
+                     format: Literal["csv", "xlsx"] = "xlsx"):
+    try:
+        codes = [e for e in (estates or "").split(",") if e.strip()] or None
+        out = reports.run_template(tid, date_from, date_to, codes)
+    except reports.TemplateError as exc:
+        return _err(exc, 404 if "No such" in str(exc) else 400)
+    if out["error"] and not out["rows"]:
+        return _err(reports.TemplateError(out["error"]))
+    body, mime, fname = reports.export_file(out, format)
+    return Response(content=body, media_type=mime,
+                    headers={"Content-Disposition": f'attachment; filename="{fname}"'})

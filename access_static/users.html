@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>EPMS · Users</title>
+<script>
+  (function () {
+    var t = null;
+    try { t = new URLSearchParams(location.search).get('theme') || localStorage.getItem('chat-theme'); } catch (e) {}
+    if (t !== 'light' && t !== 'dark') {
+      t = window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+    }
+    document.documentElement.dataset.theme = t;
+  })();
+</script>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%23115e6e'/%3E%3Cpath d='m16 6 2.5 7.4L26 15.3l-7.5 2.5L16 25.3l-2.5-7.5L6 15.3l7.5-1.9Z' fill='white'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/forecast-static/theme.css">
+<link rel="stylesheet" href="/access-static/access.css?v=2">
+<script src="/access-static/i18n-id.js?v=1"></script>
+<script src="/access-static/i18n.js?v=1"></script>
+</head>
+<body>
+
+<header class="topbar">
+  <a class="brand" href="/chat" aria-label="EPMS AI, chat"><span class="brand-mark" data-ico="spark"></span><span>EPMS AI</span></a>
+  <span class="page-name">Users</span>
+  <nav class="app-nav" aria-label="Pages">
+    <a href="/chat">Chat</a>
+    <a href="/report">Report</a>
+    <a href="/forecast">Forecast</a>
+  </nav>
+  <div class="top-right">
+    <button class="icon-btn" data-settings aria-label="Settings" title="Settings"></button>
+  </div>
+</header>
+
+<main class="ua-scroll"><div class="ua-wrap">
+  <section class="ua-card">
+    <div class="ua-head">
+      <h2>Accounts</h2><span class="sub">Who can sign in, and what can they see?</span>
+      <div class="right"><button class="acc-btn small" id="add-btn" type="button">Add user</button></div>
+    </div>
+    <div id="list-err" class="acc-err" hidden></div>
+    <div style="overflow-x:auto"><table class="ua-table" id="users"></table></div>
+  </section>
+  <section class="ua-card">
+    <div class="ua-head"><h2>Roles</h2><span class="sub">What does each role open?</span></div>
+    <div id="roles"></div>
+  </section>
+</div></main>
+
+<dialog class="ua-dialog" id="dlg">
+  <form class="acc-card" id="dlg-form" method="dialog" novalidate>
+    <h1 id="dlg-title">Add user</h1>
+    <p class="acc-sub" id="dlg-sub"></p>
+    <div class="acc-err" id="dlg-err" hidden></div>
+    <div class="ua-grid">
+      <div class="acc-field" id="f-username-wrap">
+        <label for="f-username">Username</label>
+        <input class="acc-input" id="f-username" autocomplete="off" autocapitalize="off" spellcheck="false">
+      </div>
+      <div class="acc-field">
+        <label for="f-name">Display name</label>
+        <input class="acc-input" id="f-name" autocomplete="off">
+      </div>
+      <div class="acc-field">
+        <label for="f-role">Role</label>
+        <select class="acc-select" id="f-role"></select>
+      </div>
+      <div class="acc-field" id="f-password-wrap">
+        <label for="f-password">Password</label>
+        <input class="acc-input" id="f-password" type="password" autocomplete="new-password">
+      </div>
+    </div>
+    <div class="acc-field">
+      <label>Estates</label>
+      <div class="ua-est" id="f-estates"></div>
+    </div>
+    <div class="ua-actions" style="justify-content:flex-end;margin-top:6px">
+      <button class="acc-btn ghost" type="button" id="dlg-cancel">Cancel</button>
+      <button class="acc-btn" type="submit" id="dlg-save">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog class="ua-dialog" id="pw-dlg">
+  <form class="acc-card" id="pw-form" method="dialog" novalidate>
+    <h1>Reset password</h1>
+    <p class="acc-sub" id="pw-sub"></p>
+    <div class="acc-err" id="pw-err" hidden></div>
+    <div class="acc-field">
+      <label for="pw-new">New password</label>
+      <input class="acc-input" id="pw-new" type="password" autocomplete="new-password">
+    </div>
+    <div class="ua-actions" style="justify-content:flex-end">
+      <button class="acc-btn ghost" type="button" id="pw-cancel">Cancel</button>
+      <button class="acc-btn" type="submit">Reset</button>
+    </div>
+  </form>
+</dialog>
+
+<script src="/forecast-static/theme.js"></script>
+<script src="/access-static/session.js"></script>
+<script>
+(function () {
+  'use strict';
+  const $ = id => document.getElementById(id);
+  let data = { users: [], roles: [], estates: [] }, editing = null, meId = null;
+
+  function esc(s) { const d = document.createElement('div'); d.textContent = s == null ? '' : String(s); return d.innerHTML; }
+  function toast(msg) {
+    const t = document.createElement('div'); t.className = 'toast'; t.textContent = msg;
+    document.body.appendChild(t); setTimeout(() => t.remove(), 2600);
+  }
+  async function api(url, opts) {
+    const res = await fetch(url, Object.assign({ headers: { 'content-type': 'application/json' } }, opts || {}));
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body.detail || ('Request failed (' + res.status + ')'));
+    return body;
+  }
+  function when(ts) {
+    if (!ts) return 'never';
+    const d = new Date(ts * 1000);
+    return d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) + ' '
+      + d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+  }
+
+  async function load() {
+    try {
+      data = await api('/admin/users/data');
+      $('list-err').hidden = true;
+    } catch (e) { $('list-err').textContent = e.message; $('list-err').hidden = false; return; }
+    render();
+  }
+
+  function render() {
+    const roleLabel = Object.fromEntries(data.roles.map(r => [r.id, r.label]));
+    $('users').innerHTML = '<thead><tr><th>Name</th><th>Role</th><th>Estates</th><th class="hide-sm">Last sign-in</th><th></th></tr></thead><tbody>'
+      + data.users.map(u => `<tr class="${u.active ? '' : 'off'}">
+          <td><b>${esc(u.display_name)}</b><div style="font-size:12px;color:var(--muted)">${esc(u.username)}${u.active ? '' : ' · inactive'}</div></td>
+          <td>${esc(roleLabel[u.role] || u.role)}</td>
+          <td>${u.estates == null ? '<span class="ua-tag">All</span>' : u.estates.map(c => `<span class="ua-tag">${esc(c)}</span>`).join('')}</td>
+          <td class="hide-sm">${esc(when(u.last_login))}</td>
+          <td><div class="ua-actions" style="justify-content:flex-end">
+            <button class="acc-btn ghost small" data-edit="${u.id}" type="button">Edit</button>
+            <button class="acc-btn ghost small" data-pw="${u.id}" type="button">Password</button>
+            ${u.id === meId ? '' : `<button class="acc-btn ghost small" data-toggle="${u.id}" type="button">${u.active ? 'Deactivate' : 'Activate'}</button>`}
+          </div></td></tr>`).join('') + '</tbody>';
+    $('roles').innerHTML = data.roles.map(r => `<p class="ua-roles"><b>${esc(r.label)}</b> · ${esc(r.description)}</p>`).join('');
+    $('f-role').innerHTML = data.roles.map(r => `<option value="${esc(r.id)}">${esc(r.label)}</option>`).join('');
+    document.querySelectorAll('[data-edit]').forEach(b => b.onclick = () => openEdit(data.users.find(u => u.id === +b.dataset.edit)));
+    document.querySelectorAll('[data-pw]').forEach(b => b.onclick = () => openPw(data.users.find(u => u.id === +b.dataset.pw)));
+    document.querySelectorAll('[data-toggle]').forEach(b => b.onclick = () => toggle(data.users.find(u => u.id === +b.dataset.toggle)));
+  }
+
+  function paintEstates(selected) {
+    const all = selected == null;
+    $('f-estates').innerHTML = `<label class="${all ? 'on' : ''}"><input type="checkbox" value="*" ${all ? 'checked' : ''}>All estates</label>`
+      + data.estates.map(e => {
+        const on = !all && selected.includes(e.code);
+        return `<label class="${on ? 'on' : ''}" title="${esc(e.where.join(', '))}"><input type="checkbox" value="${esc(e.code)}" ${on ? 'checked' : ''} ${all ? 'disabled' : ''}>${esc(e.code)}</label>`;
+      }).join('');
+    $('f-estates').querySelectorAll('input').forEach(i => i.onchange = () => {
+      if (i.value === '*') paintEstates(i.checked ? null : []);
+      else i.parentElement.classList.toggle('on', i.checked);
+    });
+  }
+  function chosenEstates() {
+    const boxes = [...$('f-estates').querySelectorAll('input')];
+    if (boxes[0].checked) return null;
+    return boxes.slice(1).filter(b => b.checked).map(b => b.value);
+  }
+
+  function openEdit(u) {
+    editing = u || null;
+    $('dlg-title').textContent = u ? 'Edit ' + u.display_name : 'Add user';
+    $('dlg-sub').textContent = u ? u.username : 'They sign in with this username and password.';
+    $('f-username-wrap').hidden = !!u;
+    $('f-password-wrap').hidden = !!u;
+    $('f-username').value = '';
+    $('f-password').value = '';
+    $('f-name').value = u ? u.display_name : '';
+    $('f-role').value = u ? u.role : 'chat_user';
+    paintEstates(u ? u.estates : null);
+    $('dlg-err').hidden = true;
+    $('dlg').showModal();
+  }
+
+  $('dlg-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const estates = chosenEstates();
+    if (estates && !estates.length) { $('dlg-err').textContent = 'Pick at least one estate, or All estates.'; $('dlg-err').hidden = false; return; }
+    try {
+      if (editing) {
+        await api('/admin/users/' + editing.id, { method: 'PATCH', body: JSON.stringify({
+          display_name: $('f-name').value, role: $('f-role').value,
+          every_estate: estates == null, estates: estates || undefined }) });
+        toast('Saved ' + ($('f-name').value || editing.username));
+      } else {
+        await api('/admin/users', { method: 'POST', body: JSON.stringify({
+          username: $('f-username').value.trim(), password: $('f-password').value,
+          display_name: $('f-name').value, role: $('f-role').value, estates }) });
+        toast('Added ' + $('f-username').value.trim());
+      }
+      $('dlg').close();
+      load();
+    } catch (ex) { $('dlg-err').textContent = ex.message; $('dlg-err').hidden = false; }
+  });
+  $('dlg-cancel').onclick = () => $('dlg').close();
+  $('add-btn').onclick = () => openEdit(null);
+
+  let pwUser = null;
+  function openPw(u) {
+    pwUser = u; $('pw-sub').textContent = u.display_name + ' is signed out everywhere and uses the new password next time.';
+    $('pw-new').value = ''; $('pw-err').hidden = true; $('pw-dlg').showModal();
+  }
+  $('pw-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      await api('/admin/users/' + pwUser.id + '/password', { method: 'POST', body: JSON.stringify({ password: $('pw-new').value }) });
+      $('pw-dlg').close(); toast('Password reset for ' + pwUser.display_name);
+    } catch (ex) { $('pw-err').textContent = ex.message; $('pw-err').hidden = false; }
+  });
+  $('pw-cancel').onclick = () => $('pw-dlg').close();
+
+  async function toggle(u) {
+    try {
+      await api('/admin/users/' + u.id, { method: 'PATCH', body: JSON.stringify({ active: !u.active }) });
+      toast((u.active ? 'Deactivated ' : 'Activated ') + u.display_name);
+      load();
+    } catch (ex) { toast(ex.message); }
+  }
+
+  window.Account.ready.then(me => { meId = me && me.id; load(); });
+})();
+</script>
+</body>
+</html>
