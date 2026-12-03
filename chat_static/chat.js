@@ -1224,8 +1224,7 @@ window.addEventListener('app:lang', () => {
 function closeDrawer() { root.classList.remove('sb-mobile-open'); }
 function toggleSidebar() {
   if (isMobile()) { root.classList.toggle('sb-mobile-open'); return; }
-  const closed = root.classList.toggle('sb-closed');
-  store('chat-sidebar', closed ? 'closed' : 'open');
+  root.classList.toggle('sb-closed');
   setTimeout(() => state.views.forEach(v => v.chartObj && v.chartObj.resize()), 280);
 }
 $('#sb-open').addEventListener('click', toggleSidebar);

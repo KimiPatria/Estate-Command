@@ -1,0 +1,4 @@
+# resource ids and the CloudFront-to-server secret
+state.local
+*.local.json
+*.local.err

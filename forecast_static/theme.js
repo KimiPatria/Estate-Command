@@ -12,6 +12,12 @@
     database: '<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5"/><path d="M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/>',
     check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
     chevron: '<path d="m6 9 6 6 6-6"/>',
+    // the app shell (sidebar + top bar), same drawings as chat.js
+    plus: '<path d="M12 5v14M5 12h14"/>',
+    sidebar: '<rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M9 4v16"/>',
+    chat: '<path d="M21 12a8 8 0 0 1-11.6 7.1L4 20.5l1.4-5A8 8 0 1 1 21 12Z"/>',
+    report: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z"/><path d="M14 3v5h5M9 13h6M9 17h6"/>',
+    forecast: '<path d="M3 17l5-6 4 3 5-7 4 4"/><path d="M3 21h18"/>',
   };
   function ico(name) {
     return '<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" '

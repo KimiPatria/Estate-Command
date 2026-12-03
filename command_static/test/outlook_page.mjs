@@ -55,7 +55,8 @@ await ready();
 const data = await page.evaluate(() => fetch('/forecast/data?horizon=3&estate=k3&source=live').then(r => r.json()));
 
 check(await page.title() === 'EPMS · Production Outlook', '/forecast serves the outlook');
-check(await page.locator('header.topbar .app-nav a.on').innerText() === 'Forecast', 'topbar nav marks Forecast');
+check(await page.locator('.sidebar .sb-pages a.in').innerText() === 'Forecast', 'sidebar marks the Forecast section');
+check(await page.locator('.sidebar .sb-sub a.on').innerText() === 'Outlook', 'sidebar marks the Outlook view');
 check((await page.locator('#analyst-link').getAttribute('href')) === '/forecast/analyst', 'analyst view is one link away');
 check((await page.locator('#db-chip').innerText()).includes('Live'), 'database chip starts on Live');
 

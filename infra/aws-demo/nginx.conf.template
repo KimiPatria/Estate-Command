@@ -1,0 +1,32 @@
+server {
+    listen 80 default_server;
+    server_tokens off;
+    client_max_body_size 20m;
+
+    # CloudFront appends the visitor's address as the last X-Forwarded-For entry;
+    # take that one (the app limits failed sign-ins per address).
+    set_real_ip_from 0.0.0.0/0;
+    real_ip_header X-Forwarded-For;
+    real_ip_recursive off;
+
+    gzip on;
+    gzip_proxied any;
+    gzip_types text/css application/javascript text/javascript application/json image/svg+xml;
+
+    location / {
+        # only our own CloudFront distribution sends this header
+        if ($http_x_origin_verify != "${ORIGIN_SECRET}") { return 403; }
+
+        # looked up per request: a recreated app container has a new address
+        resolver 127.0.0.11 valid=10s;
+        set $app http://app:8001;
+        proxy_pass $app;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Origin-Verify "";
+        proxy_buffering off;              # the chat streams its answer
+        proxy_read_timeout 180s;
+    }
+}

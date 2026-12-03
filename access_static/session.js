@@ -22,7 +22,7 @@
       if (path in links && !links[path]) a.hidden = true;
     });
     // A nav with nothing left to switch between is noise.
-    document.querySelectorAll('.app-nav, .sb-pages, .top-pages, .view-tabs').forEach(nav => {
+    document.querySelectorAll('.app-nav, .sb-pages, .sb-sub, .top-pages, .view-tabs').forEach(nav => {
       const shown = [...nav.querySelectorAll('a')].filter(a => !a.hidden);
       if (shown.length < 2 && nav.classList.contains('app-nav')) nav.hidden = true;
       if (shown.length === 0) nav.hidden = true;

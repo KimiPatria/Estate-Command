@@ -130,6 +130,7 @@ window.I18N_ID = {
     'Open sidebar': 'Buka bilah samping',
     'Search chats': 'Cari chat',
     'Chat history': 'Riwayat chat',
+    'Navigation': 'Navigasi',
     'Conversation': 'Percakapan',
     'Scroll to latest': 'Gulir ke yang terbaru',
     'Editing your last message': 'Mengubah pesan terakhir Anda',

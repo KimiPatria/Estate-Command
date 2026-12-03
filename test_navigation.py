@@ -86,6 +86,41 @@ def test_dashboard_nav_points_at_dashboard():
     assert 'href="/"' not in html
 
 
+# Pages that share the chat's app shell (forecast_static/theme.css + shell.js):
+# the chat's sidebar on the left, the chat's top bar, no pill nav.
+SHELL_PAGES = {
+    "report": ("report", None),
+    "outlook": ("forecast", "/forecast"),
+    "forecast": ("forecast", "/forecast/analyst"),
+    "compare": ("forecast", "/forecast/compare"),
+    "model_health": ("forecast", "/model-health"),
+    "forecast_lab": ("forecast", "/experiment/forecast"),
+    "users": (None, None),
+}
+SHELL_FILES = {**PAGES, "users": ROOT / "access_static" / "users.html"}
+
+
+@pytest.mark.parametrize("name", sorted(SHELL_PAGES))
+def test_page_has_the_chat_sidebar_not_a_pill_nav(name):
+    html = SHELL_FILES[name].read_text(encoding="utf-8")
+    section, view = SHELL_PAGES[name]
+    assert 'class="app-nav"' not in html, "the pill nav is gone: pages are in the sidebar, as on chat"
+    assert '<aside class="sidebar" id="sidebar"' in html and 'class="sb-pages"' in html
+    assert 'id="sb-open"' in html and 'id="sb-close"' in html and "data-account" in html
+    assert "/forecast-static/shell.js" in html
+    assert "classList.add('sb-closed')" in html, "the sidebar starts collapsed, before first paint"
+    pages = re.search(r'<nav class="sb-pages".*?</nav>', html, flags=re.S).group(0)
+    marked = re.findall(r'<a href="([^"]+)" class="(on|in)"', pages)
+    if section == "report":
+        assert marked == [("/report", "on")]
+    elif section == "forecast":
+        # the Forecast section is marked, and under it the one view that is this page
+        assert ("/forecast", "in") in marked and (view, "on") in marked and len(marked) == 2
+        assert pages.count('<a href="') == 7, "Report, Forecast and its five views"
+    else:
+        assert marked == []
+
+
 def test_chat_has_no_top_bar_pill_nav():
     html = PAGES["chat"].read_text(encoding="utf-8")
     assert 'class="app-nav"' not in html

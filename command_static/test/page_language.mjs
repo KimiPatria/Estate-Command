@@ -90,7 +90,18 @@ await page.keyboard.press('Escape');
 check(await page.evaluate(() => document.documentElement.lang) === 'en', 'switched back to English');
 check((await text('.page-name')) === 'Production Outlook', 'page name restored');
 check(/production is expected/i.test(await text('#headline')), 'headline restored');
-const missingAfter = await page.evaluate(() => document.body.innerText.match(/\b(Perkiraan|Prospek|janjang|Kebun)\b/g) || []);
+// Page text only: [translate="no"] is content (e.g. the sidebar's chat titles, which may be
+// Indonesian), never translated either way.
+const missingAfter = await page.evaluate(() => {
+  const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  let t = '';
+  while (w.nextNode()) {
+    const el = w.currentNode.parentElement;
+    if (!el || el.closest('[translate="no"], script, style') || !el.checkVisibility()) continue;
+    t += w.currentNode.data + ' ';
+  }
+  return t.match(/\b(Perkiraan|Prospek|janjang|Kebun)\b/g) || [];
+});
 check(missingAfter.length === 0, `no Indonesian left after switching back (${missingAfter.slice(0, 5).join(', ')})`);
 
 await page.goto(`${base}/login`, { waitUntil: 'networkidle' });

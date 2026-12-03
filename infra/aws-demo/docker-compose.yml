@@ -1,0 +1,70 @@
+# The demo server: nginx -> app -> PostgreSQL (K3, BA) + SQL Server (staging).
+# Only nginx is published; secrets come from .env, written by setup-server.sh.
+name: estate
+
+services:
+  postgres:
+    image: postgres:18
+    environment:
+      POSTGRES_PASSWORD: ${PG_ADMIN_PASSWORD}
+    command: postgres -c shared_buffers=1GB -c effective_cache_size=4GB -c maintenance_work_mem=512MB
+    shm_size: 512mb
+    volumes:
+      - pgdata:/var/lib/postgresql
+      - ./dumps:/dumps:ro
+    healthcheck:
+      # over TCP: the first-boot setup server listens on the socket only
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres"]
+      interval: 5s
+      retries: 30
+    restart: unless-stopped
+
+  mssql:
+    image: mcr.microsoft.com/mssql/server:2025-latest
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_PID: Developer
+      MSSQL_SA_PASSWORD: ${MSSQL_SA_PASSWORD}
+      MSSQL_MEMORY_LIMIT_MB: "4096"
+    volumes:
+      - mssqldata:/var/opt/mssql
+      - ./dumps:/dumps:ro
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -C -b -Q 'SELECT 1' >/dev/null"]
+      interval: 10s
+      retries: 30
+      start_period: 30s
+    restart: unless-stopped
+
+  app:
+    build: ./image
+    env_file: ./app.env
+    volumes:
+      - ./app:/app
+      - ./wait_for_db.py:/opt/wait_for_db.py:ro
+    # only nginx can reach this port, and it sets the forwarded headers itself
+    command: sh -c "python /opt/wait_for_db.py && exec uvicorn dashboard_server:app --host 0.0.0.0 --port 8001 --proxy-headers --forwarded-allow-ips '*'"
+    depends_on:
+      postgres: {condition: service_healthy}
+      mssql: {condition: service_healthy}
+    restart: unless-stopped
+    logging: &logs
+      driver: json-file
+      options: {max-size: 20m, max-file: "5"}
+
+  web:
+    image: nginx:stable-alpine
+    environment:
+      ORIGIN_SECRET: ${ORIGIN_SECRET}
+    volumes:
+      - ./nginx.conf.template:/etc/nginx/templates/default.conf.template:ro
+    ports:
+      - "80:80"
+    depends_on:
+      - app
+    restart: unless-stopped
+    logging: *logs
+
+volumes:
+  pgdata:
+  mssqldata:
